@@ -21,7 +21,7 @@ export function PlanModalFooter({
   isSubmitting = false,
 }: PlanModalFooterProps) {
   return (
-    <div className="flex items-center justify-between px-6 py-4 border-t border-[#25252b] bg-[#101012] shrink-0">
+    <div className="flex items-center justify-between px-6 py-4 border-t border-[#2E2E36] bg-[#202028] shrink-0">
       {/* Left Action: Cancel on Step 1, Back on Steps 2-4 */}
       {currentStep === 1 ? (
         <button
@@ -56,7 +56,7 @@ export function PlanModalFooter({
             <Loader2 size={14} className="animate-spin" />
             <span>Creating plan…</span>
           </>
-        ) : currentStep === 4 ? (
+        ) : currentStep === 3 ? (
           <span>Create Plan</span>
         ) : (
           <>

@@ -1,7 +1,6 @@
 "use client";
 
 import React, { useMemo } from "react";
-import { useQuery } from "@tanstack/react-query";
 import {
   CalendarDays,
   Clock,
@@ -9,9 +8,8 @@ import {
   Pencil,
   AlertTriangle,
   Users,
+  UserCheck,
 } from "lucide-react";
-import { friendApi } from "@/src/lib/api";
-import { Friends } from "@/src/types/friends";
 import { PLAN_CATEGORIES } from "./PlanCategorySelector";
 
 interface PlanReviewStepProps {
@@ -22,8 +20,8 @@ interface PlanReviewStepProps {
   startTime: string;
   endTime: string;
   location: string;
-  selectedParticipantIds: string[];
   conversationName?: string;
+  isChannel?: boolean;
   onEdit: (stepNumber: number) => void;
   submitError?: string | null;
 }
@@ -36,22 +34,11 @@ export function PlanReviewStep({
   startTime,
   endTime,
   location,
-  selectedParticipantIds,
   conversationName,
+  isChannel = false,
   onEdit,
   submitError,
 }: PlanReviewStepProps) {
-  // Retrieve friends to display selected participant cards
-  const { data: friends = [] } = useQuery<Friends[]>({
-    queryKey: ["friends"],
-    queryFn: friendApi.getFriends,
-    staleTime: 60_000,
-  });
-
-  const selectedFriends = useMemo(() => {
-    if (!Array.isArray(friends)) return [];
-    return friends.filter((f) => selectedParticipantIds.includes(f.id));
-  }, [friends, selectedParticipantIds]);
 
   const selectedCategoryObj = useMemo(() => {
     if (!category) return null;
@@ -206,59 +193,40 @@ export function PlanReviewStep({
         </div>
       </div>
 
-      {/* ── Card C: Participants ──────────────────────────────────── */}
-      <div className="p-4 rounded-xl bg-[#17171b] border border-[#25252b] space-y-3 transition-colors">
-        <div className="flex items-center justify-between">
-          <div className="flex items-center gap-2">
-            <span className="text-[11px] font-bold uppercase tracking-wider text-[#71717a]">
-              Participants
-            </span>
-            <span className="px-1.5 py-0.2 rounded-full bg-[#18181c] text-[#a1a1aa] text-[10px] font-bold border border-[#25252b]">
-              {selectedParticipantIds.length}
-            </span>
-          </div>
-          <button
-            type="button"
-            onClick={() => onEdit(3)}
-            className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#6E53CC] hover:text-[#A78BFA] transition-colors cursor-pointer"
-            title="Edit Participants"
-            aria-label="Edit Participants"
-          >
-            <Pencil size={13} />
-            <span>Edit</span>
-          </button>
-        </div>
+      {/* ── Card C: Attendance & Scope ────────────────────────────── */}
+      <div className="p-4 rounded-xl bg-[#17171b] border border-[#25252b] space-y-2 transition-colors">
+        <span className="text-[11px] font-bold uppercase tracking-wider text-[#71717a]">
+          {isChannel ? "Group Attendance Poll" : "1-on-1 Plan"}
+        </span>
 
-        {selectedFriends.length > 0 ? (
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-            {selectedFriends.map((f) => {
-              const username = f.username || f.name.toLowerCase().replace(/\s+/g, "");
-              return (
-                <div
-                  key={f.id}
-                  className="flex items-center gap-2.5 p-2 rounded-lg bg-[#18181c] border border-[#25252b]"
-                >
-                  <div className="w-7 h-7 rounded-full bg-[#202026] border border-[#25252b] text-[10px] font-bold text-[#f4f4f5] flex items-center justify-center shrink-0">
-                    {f.name.slice(0, 1).toUpperCase()}
-                  </div>
-                  <div className="min-w-0">
-                    <p className="text-xs font-medium text-[#f4f4f5] truncate">{f.name}</p>
-                    <p className="text-[10px] text-[#71717a] truncate">@{username}</p>
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-        ) : (
-          <div className="flex items-center gap-2 text-xs text-[#71717a] italic py-1">
-            <Users size={14} className="shrink-0" />
-            <span>
-              {conversationName
-                ? `All members of ${conversationName} can view and participate.`
-                : "No specific connections invited. All conversation members can participate."}
-            </span>
-          </div>
-        )}
+        <div className="flex items-start gap-2.5 text-xs text-[#a1a1aa] pt-0.5">
+          {isChannel ? (
+            <>
+              <Users size={15} className="shrink-0 text-[#A78BFA] mt-0.5" />
+              <span className="leading-relaxed">
+                Shared in{" "}
+                <strong className="text-[#f4f4f5]">
+                  {conversationName ? `#${conversationName}` : "this channel"}
+                </strong>
+                . Members can vote on the plan poll:{" "}
+                <strong className="text-[#E9D5FF]">I&apos;m in</strong>,{" "}
+                <strong className="text-amber-300">Undecided</strong>, or{" "}
+                <strong className="text-rose-300">Not coming</strong>.
+              </span>
+            </>
+          ) : (
+            <>
+              <UserCheck size={15} className="shrink-0 text-[#A78BFA] mt-0.5" />
+              <span className="leading-relaxed">
+                Private plan between you and{" "}
+                <strong className="text-[#f4f4f5]">
+                  {conversationName || "this contact"}
+                </strong>
+                .
+              </span>
+            </>
+          )}
+        </div>
       </div>
     </div>
   );

@@ -2,6 +2,7 @@
 
 import React, { useMemo, useState, useEffect, useRef } from "react";
 import Link from "next/link";
+import { useQuery } from "@tanstack/react-query";
 import {
   Search,
   Plus,
@@ -39,7 +40,7 @@ import {
 import { Channel } from "@/src/types/channel";
 import { Friends } from "@/src/types/friends";
 import { Message } from "@/src/features/Chat/types/messages";
-import CreateModal from "@/src/shared/components/Modals/CreateModal";
+import CreateChannelModal from "./CreateChannelModal";
 import { SidebarToggleIcon } from "@/src/shared/components/icons/SidebarIcons";
 import { type NavTab } from "./SidebarIconRail";
 import {
@@ -48,8 +49,32 @@ import {
 } from "@/src/features/Jam/store/useJamStore";
 import { DEFAULT_STATIONS } from "@/src/features/Jam/data/defaultStations";
 import { EqualizerBars } from "@/src/features/Jam/ui/EqualizerBars";
+import { hapticsLight } from "@/src/shared/hooks/useHaptics";
+import { env } from "@/src/lib/env";
 
 export type FilterType = "all" | "unread" | "dm" | "channel" | "favourites";
+
+type ConversationSummary = {
+  id: string;
+  kind: "dm" | "channel";
+  preview?: string;
+  lastMessageAt?: string;
+  unread?: number;
+};
+
+async function fetchChatSummaries(signal: AbortSignal): Promise<ConversationSummary[]> {
+  const response = await fetch(new URL("/api/conversations", env.NEXT_PUBLIC_API_URL), {
+    credentials: "include",
+    signal,
+  });
+  if (!response.ok) throw new Error(`HTTP ${response.status}`);
+  const rows = await response.json();
+  if (!Array.isArray(rows) || !rows.every((row) =>
+    row && typeof row.id === "string" && (row.kind === "dm" || row.kind === "channel"))) {
+    throw new Error("Unexpected response");
+  }
+  return rows;
+}
 
 interface ConversationListProps {
   channels: Channel[];
@@ -61,7 +86,7 @@ interface ConversationListProps {
   selectedFriend: Friends | null;
   onSelectChannel: (channel: Channel) => void;
   onSelectFriend: (friend: Friends) => void;
-  onCreateChannel: (name: string) => Promise<void> | void;
+  onCreateChannel: (name: string, memberIds: string[]) => Promise<void> | void;
   incomingRequestCount?: number;
   user?: { id?: string; name?: string; username?: string; email?: string } | null;
   collapsed?: boolean;
@@ -94,6 +119,21 @@ export function ConversationList({
   const searchInputRef = useRef<HTMLInputElement>(null);
   const [searchQuery, setSearchQuery] = useState("");
   const [activeFilter, setActiveFilter] = useState<FilterType>("all");
+  const [showSummaryStatus, setShowSummaryStatus] = useState(false);
+  const summary = useQuery({
+    queryKey: ["conversationSummaries", user?.id],
+    queryFn: ({ signal }) => fetchChatSummaries(signal),
+    enabled: Boolean(user?.id) && activeNav === "chats" && !loading && !friendsLoading,
+    retry: false,
+  });
+  const summaries = useMemo(
+    () => new Map(summary.data?.map((row) => [`${row.kind}:${row.id}`, row])),
+    [summary.data],
+  );
+
+  useEffect(() => {
+    setShowSummaryStatus(new URLSearchParams(window.location.search).get("chatSummary") === "1");
+  }, []);
 
   const currentJamStation = useJamStore((s) => s.currentStation);
   const jamPlaybackState = useJamStore((s) => s.playbackState);
@@ -126,42 +166,54 @@ export function ConversationList({
     });
   };
 
+  const previewFor = (key: string, local?: Message): Partial<Message> | undefined => {
+    const remote = summaries.get(key);
+    if (!remote?.lastMessageAt || (local?.createdAt && Date.parse(local.createdAt) >= Date.parse(remote.lastMessageAt))) return local;
+    return { createdAt: remote.lastMessageAt, content: remote.preview };
+  };
+
   // Helper: get last message for channel
   const getLastChannelMessage = (channelId: string) => {
-    return messages
+    return previewFor(`channel:${channelId}`, messages
       .filter((m) => m.type === "channel" && m.channelId === channelId)
-      .at(-1);
+      .at(-1));
   };
 
   // Helper: get last message for DM
   const getLastFriendMessage = (friendId: string) => {
-    return messages
+    return previewFor(`dm:${friendId}`, messages
       .filter(
         (m) =>
           m.type === "dm" &&
           (m.isMine ? m.receiverId === friendId : m.sender?.id === friendId)
       )
-      .at(-1);
+      .at(-1));
   };
 
   // Helper: check unread count
   const getChannelUnreadCount = (channelId: string) => {
-    return messages.filter(
+    const summary = summaries.get(`channel:${channelId}`);
+    const summarizedAt = Date.parse(summary?.lastMessageAt ?? "");
+    return (summary?.unread ?? 0) + messages.filter(
       (m) =>
         m.type === "channel" &&
         m.channelId === channelId &&
         !m.isMine &&
-        m.status !== "read"
+        m.status !== "read" &&
+        (summary?.unread == null || !Number.isFinite(summarizedAt) || Date.parse(m.createdAt) > summarizedAt)
     ).length;
   };
 
   const getFriendUnreadCount = (friendId: string) => {
-    return messages.filter(
+    const summary = summaries.get(`dm:${friendId}`);
+    const summarizedAt = Date.parse(summary?.lastMessageAt ?? "");
+    return (summary?.unread ?? 0) + messages.filter(
       (m) =>
         m.type === "dm" &&
         (m.sender?.id === friendId || m.receiverId === friendId) &&
         !m.isMine &&
-        m.status !== "read"
+        m.status !== "read" &&
+        (summary?.unread == null || !Number.isFinite(summarizedAt) || Date.parse(m.createdAt) > summarizedAt)
     ).length;
   };
 
@@ -226,7 +278,7 @@ export function ConversationList({
       channels.reduce((acc, c) => acc + getChannelUnreadCount(c.id), 0) +
       friends.reduce((acc, f) => acc + getFriendUnreadCount(f.id), 0)
     );
-  }, [channels, friends, messages]);
+  }, [channels, friends, messages, summaries]);
 
   // Filtered lists (newest / most recently active come on top)
   const filteredChannels = useMemo(() => {
@@ -254,7 +306,7 @@ export function ConversationList({
       const timeB = getChannelSortTime(b);
       return timeB - timeA;
     });
-  }, [channels, searchQuery, activeFilter, pinnedIds, messages]);
+  }, [channels, searchQuery, activeFilter, pinnedIds, messages, summaries]);
 
   const filteredFriends = useMemo(() => {
     const list = friends.filter((f) => {
@@ -280,7 +332,7 @@ export function ConversationList({
       const timeB = getFriendSortTime(b);
       return timeB - timeA;
     });
-  }, [friends, searchQuery, activeFilter, pinnedIds, messages]);
+  }, [friends, searchQuery, activeFilter, pinnedIds, messages, summaries]);
 
   // Pinned items in "All" view to show prominently at top
   const pinnedChannels = useMemo(() => {
@@ -415,22 +467,20 @@ export function ConversationList({
 
         <div className="flex items-center gap-1">
           {/* Quick Create Channel / New Conversation Modal */}
-          <CreateModal
-            title="Create a new Channel"
-            description="Channels let your team communicate in public or private frequencies."
-            placeholder="Channel name (e.g. Design Circle)"
-            confirmText="Create Channel"
-            onConfirm={onCreateChannel}
+          <CreateChannelModal
+            onCreateChannel={onCreateChannel}
+            friends={friends}
           >
             <button
               type="button"
+              onClick={() => hapticsLight()}
               className="w-8 h-8 rounded-lg flex items-center justify-center text-[#a1a1aa] hover:text-[#f4f4f5] hover:bg-[#1f1f24] transition-colors cursor-pointer"
               title="Create Channel (New Chat)"
               aria-label="Create Channel"
             >
               <SquarePen size={17} />
             </button>
-          </CreateModal>
+          </CreateChannelModal>
 
           {/* Sidebar Collapse Toggle */}
           {onToggleCollapse && (
@@ -483,7 +533,7 @@ export function ConversationList({
 
         {/* Filter Chips Bar (Horizontal scrolling on mobile) */}
         {activeNav === "chats" && (
-          <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pt-0.5">
+          <div className="flex items-center gap-1.5 overflow-x-auto scrollbar-none pt-0.5">
             {filterPills.map((pill) => {
               const isActive = activeFilter === pill.id;
               return (
@@ -514,12 +564,9 @@ export function ConversationList({
             })}
 
             {/* Add Custom Filter or Create Channel Modal */}
-            <CreateModal
-              title="Create a new Channel"
-              description="Channels let your team communicate in public or private frequencies."
-              placeholder="Channel name (e.g. Design Circle)"
-              confirmText="Create Channel"
-              onConfirm={onCreateChannel}
+            <CreateChannelModal
+              onCreateChannel={onCreateChannel}
+              friends={friends}
             >
               <button
                 type="button"
@@ -528,7 +575,7 @@ export function ConversationList({
               >
                 <Plus size={15} />
               </button>
-            </CreateModal>
+            </CreateChannelModal>
           </div>
         )}
       </div>
@@ -538,6 +585,14 @@ export function ConversationList({
         {/* VIEW 1: CHATS (WhatsApp + Discord style list) */}
         {activeNav === "chats" && (
           <>
+            {showSummaryStatus && (
+              <div className="px-3 py-2 text-xs text-[#a1a1aa]" role="status">
+                {summary.isFetching ? "Checking chat summary…"
+                  : summary.isError ? `Chat summary unavailable (${summary.error.message}). Using the existing lists.`
+                    : summary.data ? `Chat summary responded with ${summary.data.length} conversations.`
+                      : "Waiting to check chat summary."}
+              </div>
+            )}
             {/* Pinned / Favourites section if any exist in 'all' or 'favourites' */}
             {(activeFilter === "all" || activeFilter === "favourites") &&
               (pinnedFriends.length > 0 || pinnedChannels.length > 0) && (
@@ -638,12 +693,9 @@ export function ConversationList({
               <div className="oc-conv-section mt-3">
                 <div className="oc-section-header">
                   <span className="oc-section-title">CHANNELS</span>
-                  <CreateModal
-                    title="Create a new Channel"
-                    description="Channels let your team communicate in public or private frequencies."
-                    placeholder="Channel name (e.g. Design Circle)"
-                    confirmText="Create Channel"
-                    onConfirm={onCreateChannel}
+                  <CreateChannelModal
+                    onCreateChannel={onCreateChannel}
+                    friends={friends}
                   >
                     <button
                       type="button"
@@ -652,7 +704,7 @@ export function ConversationList({
                     >
                       <Plus size={14} />
                     </button>
-                  </CreateModal>
+                  </CreateChannelModal>
                 </div>
 
                 {loading ? (
@@ -760,12 +812,9 @@ export function ConversationList({
           <div className="oc-conv-section">
             <div className="oc-section-header">
               <span className="oc-section-title">ALL CHANNELS</span>
-              <CreateModal
-                title="Create a new Channel"
-                description="Channels let your team communicate in public or private frequencies."
-                placeholder="Channel name (e.g. Design Circle)"
-                confirmText="Create Channel"
-                onConfirm={onCreateChannel}
+              <CreateChannelModal
+                onCreateChannel={onCreateChannel}
+                friends={friends}
               >
                 <button
                   type="button"
@@ -775,7 +824,7 @@ export function ConversationList({
                   <Plus size={13} />
                   <span>New</span>
                 </button>
-              </CreateModal>
+              </CreateChannelModal>
             </div>
 
             {filteredChannels.length === 0 ? (
@@ -1037,7 +1086,7 @@ export function ConversationList({
 interface FriendChatRowProps {
   friend: Friends;
   isSelected: boolean;
-  lastMsg?: Message;
+  lastMsg?: Partial<Message>;
   unreadCount: number;
   isPinned: boolean;
   isTyping?: boolean;
@@ -1064,10 +1113,14 @@ function FriendChatRow({
     <div
       role="button"
       tabIndex={0}
-      onClick={onSelect}
+      onClick={() => {
+        hapticsLight();
+        onSelect();
+      }}
       onKeyDown={(e) => {
         if (e.key === "Enter" || e.key === " ") {
           e.preventDefault();
+          hapticsLight();
           onSelect();
         }
       }}
@@ -1105,9 +1158,6 @@ function FriendChatRow({
             >
               {isTyping ? "typing..." : timeStr}
             </span>
-            {isPinned && (
-              <Pin size={13} className="text-[#8b90a0] fill-current rotate-45" />
-            )}
           </div>
         </div>
 
@@ -1181,7 +1231,7 @@ function FriendChatRow({
 interface ChannelChatRowProps {
   channel: Channel;
   isSelected: boolean;
-  lastMsg?: Message;
+  lastMsg?: Partial<Message>;
   unreadCount: number;
   isPinned: boolean;
   isTyping?: boolean;
@@ -1208,10 +1258,14 @@ function ChannelChatRow({
     <div
       role="button"
       tabIndex={0}
-      onClick={onSelect}
+      onClick={() => {
+        hapticsLight();
+        onSelect();
+      }}
       onKeyDown={(e) => {
         if (e.key === "Enter" || e.key === " ") {
           e.preventDefault();
+          hapticsLight();
           onSelect();
         }
       }}
@@ -1248,9 +1302,6 @@ function ChannelChatRow({
             >
               {timeStr}
             </span>
-            {isPinned && (
-              <Pin size={13} className="text-[#8b90a0] fill-current rotate-45" />
-            )}
           </div>
         </div>
 

@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { getPlanParticipants, setPlanResponse } from "@/src/features/Chat/api/planApi";
 import { PlanParticipationSummary, PlanResponseStatus } from "@/src/features/Chat/types/plans";
 
@@ -11,48 +11,165 @@ interface PlanParticipationPanelProps {
   refreshToken: number;
 }
 
-const responseOptions: Array<{ value: PlanResponseStatus; label: string }> = [
-  { value: "in", label: "In" },
-  { value: "maybe", label: "Maybe" },
-  { value: "cant_make_it", label: "Can't make it" },
+const responseOptions: Array<{
+  value: PlanResponseStatus;
+  label: string;
+  activeClass: string;
+}> = [
+  {
+    value: "in",
+    label: "I'm in",
+    activeClass: "border-[#6E53CC] bg-[#6E53CC]/25 text-[#E9D5FF]",
+  },
+  {
+    value: "maybe",
+    label: "Undecided",
+    activeClass: "border-amber-500/60 bg-amber-500/15 text-amber-200",
+  },
+  {
+    value: "cant_make_it",
+    label: "Not coming",
+    activeClass: "border-rose-500/50 bg-rose-500/15 text-rose-200",
+  },
 ];
 
+const CACHE_TTL_MS = 60_000;
+const STORAGE_PREFIX = "oc:plan-participants:";
 const participantsCache = new Map<string, { data: PlanParticipationSummary; timestamp: number }>();
+const inFlightRequests = new Map<string, Promise<PlanParticipationSummary>>();
+
+function readCachedSummary(planId: string): { data: PlanParticipationSummary; timestamp: number } | null {
+  const mem = participantsCache.get(planId);
+  if (mem) return mem;
+  if (typeof window === "undefined") return null;
+  try {
+    const raw = window.sessionStorage.getItem(`${STORAGE_PREFIX}${planId}`);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as { data: PlanParticipationSummary; timestamp: number };
+    if (parsed?.data) {
+      participantsCache.set(planId, parsed);
+      return parsed;
+    }
+  } catch {
+    // Ignore storage errors
+  }
+  return null;
+}
+
+function writeCachedSummary(planId: string, data: PlanParticipationSummary) {
+  const entry = { data, timestamp: Date.now() };
+  participantsCache.set(planId, entry);
+  if (typeof window === "undefined") return;
+  try {
+    window.sessionStorage.setItem(`${STORAGE_PREFIX}${planId}`, JSON.stringify(entry));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+function fetchParticipantsDeduped(planId: string): Promise<PlanParticipationSummary> {
+  const existing = inFlightRequests.get(planId);
+  if (existing) return existing;
+
+  const promise = getPlanParticipants(planId)
+    .then((result) => {
+      writeCachedSummary(planId, result);
+      return result;
+    })
+    .finally(() => {
+      inFlightRequests.delete(planId);
+    });
+
+  inFlightRequests.set(planId, promise);
+  return promise;
+}
+
+/** Warm the participants cache in parallel as soon as plans are fetched. */
+export function prefetchPlanParticipants(planIds: string[]) {
+  for (const id of planIds) {
+    const cached = readCachedSummary(id);
+    if (!cached || Date.now() - cached.timestamp >= CACHE_TTL_MS) {
+      void fetchParticipantsDeduped(id).catch(() => {});
+    }
+  }
+}
 
 function responseLabel(response: PlanResponseStatus | null): string {
   switch (response) {
-    case "in": return "In";
-    case "maybe": return "Maybe";
-    case "cant_make_it": return "Can't make it";
-    default: return "No response";
+    case "in": return "I'm in";
+    case "maybe": return "Undecided";
+    case "cant_make_it": return "Not coming";
+    default: return "Not responded";
   }
+}
+
+function applyOptimisticResponse(
+  current: PlanParticipationSummary,
+  userId: string,
+  nextResponse: PlanResponseStatus
+): PlanParticipationSummary {
+  const participants = current.participants.map((participant) =>
+    participant.userId === userId
+      ? { ...participant, response: nextResponse }
+      : participant
+  );
+
+  let inCount = 0;
+  let maybeCount = 0;
+  let cantMakeItCount = 0;
+  let pendingResponseCount = 0;
+
+  for (const p of participants) {
+    if (p.response === "in") inCount++;
+    else if (p.response === "maybe") maybeCount++;
+    else if (p.response === "cant_make_it") cantMakeItCount++;
+    else pendingResponseCount++;
+  }
+
+  return {
+    ...current,
+    participants,
+    inCount,
+    maybeCount,
+    cantMakeItCount,
+    pendingResponseCount,
+  };
 }
 
 export function PlanParticipationPanel({ planId, currentUserId, responseAllowed, refreshToken }: PlanParticipationPanelProps) {
   const [summary, setSummary] = useState<PlanParticipationSummary | null>(() => {
-    return participantsCache.get(planId)?.data ?? null;
+    return readCachedSummary(planId)?.data ?? null;
   });
-  const [loading, setLoading] = useState(() => !participantsCache.has(planId));
-  const [saving, setSaving] = useState(false);
+  const [loading, setLoading] = useState(() => !readCachedSummary(planId));
   const [error, setError] = useState("");
+  const requestSeqRef = useRef(0);
+  const confirmedSummaryRef = useRef<PlanParticipationSummary | null>(
+    readCachedSummary(planId)?.data ?? null
+  );
 
   useEffect(() => {
     let active = true;
-    const cached = participantsCache.get(planId);
+    const cached = readCachedSummary(planId);
 
-    // If we have cached participants within the last 60 seconds and no manual refresh was requested, use cache
-    if (cached && Date.now() - cached.timestamp < 60_000 && refreshToken === 0) {
+    // Hydrate immediately from memory/sessionStorage if available
+    if (cached) {
+      confirmedSummaryRef.current = cached.data;
       setSummary(cached.data);
       setLoading(false);
-      return;
+      if (Date.now() - cached.timestamp < CACHE_TTL_MS && refreshToken === 0) {
+        return;
+      }
+    } else {
+      setLoading(true);
     }
 
-    setLoading(true);
     setError("");
-    getPlanParticipants(planId)
+    fetchParticipantsDeduped(planId)
       .then((result) => {
-        participantsCache.set(planId, { data: result, timestamp: Date.now() });
-        if (active) setSummary(result);
+        if (active) {
+          confirmedSummaryRef.current = result;
+          setSummary(result);
+        }
       })
       .catch((reason: unknown) => {
         if (active) setError(reason instanceof Error ? reason.message : "Could not load participants.");
@@ -68,17 +185,30 @@ export function PlanParticipationPanel({ planId, currentUserId, responseAllowed,
   const ownResponse = summary?.participants.find((participant) => participant.userId === currentUserId)?.response ?? null;
 
   const submitResponse = async (response: PlanResponseStatus) => {
-    if (saving || response === ownResponse) return;
-    setSaving(true);
+    if (!summary || !currentUserId || response === ownResponse) return;
+
+    const seq = ++requestSeqRef.current;
+    const rollbackTarget = confirmedSummaryRef.current ?? summary;
+    const optimistic = applyOptimisticResponse(summary, currentUserId, response);
+
+    // Instant optimistic UI update (0ms feedback, WhatsApp-style)
     setError("");
+    writeCachedSummary(planId, optimistic);
+    setSummary(optimistic);
+
     try {
       const updated = await setPlanResponse(planId, response);
-      participantsCache.set(planId, { data: updated, timestamp: Date.now() });
-      setSummary(updated);
+      if (seq === requestSeqRef.current) {
+        confirmedSummaryRef.current = updated;
+        writeCachedSummary(planId, updated);
+        setSummary(updated);
+      }
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : "Could not update your response.");
-    } finally {
-      setSaving(false);
+      if (seq === requestSeqRef.current) {
+        writeCachedSummary(planId, rollbackTarget);
+        setSummary(rollbackTarget);
+        setError(reason instanceof Error ? reason.message : "Could not update your response.");
+      }
     }
   };
 
@@ -88,20 +218,38 @@ export function PlanParticipationPanel({ planId, currentUserId, responseAllowed,
       {error && <p role="alert" className="mb-2 text-xs text-red-400">{error}</p>}
       {summary && <>
         <div className="flex flex-wrap gap-x-3 gap-y-1 text-xs text-white/70" aria-live="polite">
-          <span>In: {summary.inCount}</span>
-          <span>Maybe: {summary.maybeCount}</span>
-          <span>Can&apos;t make it: {summary.cantMakeItCount}</span>
+          <span>I&apos;m in: {summary.inCount}</span>
+          <span>Undecided: {summary.maybeCount}</span>
+          <span>Not coming: {summary.cantMakeItCount}</span>
           <span>Pending: {summary.pendingResponseCount}</span>
         </div>
-        {responseAllowed && currentUserId && summary.participants.some((participant) => participant.userId === currentUserId) && <div className="mt-2 flex flex-wrap gap-2" aria-label="Your response">
-          {responseOptions.map((option) => <button
-            key={option.value}
-            type="button"
-            disabled={saving || ownResponse === option.value}
-            aria-pressed={ownResponse === option.value}
-            onClick={() => void submitResponse(option.value)}
-            className="rounded-full border border-white/20 px-2.5 py-1 text-xs text-white disabled:cursor-not-allowed disabled:opacity-50"
-          >{option.label}</button>)}
+        {responseAllowed && currentUserId && summary.participants.some((participant) => participant.userId === currentUserId) && <div className="mt-2.5 flex flex-wrap gap-2" aria-label="Attendance poll">
+          {responseOptions.map((option) => {
+            const isSelected = ownResponse === option.value;
+            const count =
+              option.value === "in"
+                ? summary.inCount
+                : option.value === "maybe"
+                ? summary.maybeCount
+                : summary.cantMakeItCount;
+            return (
+              <button
+                key={option.value}
+                type="button"
+                disabled={isSelected}
+                aria-pressed={isSelected}
+                onClick={() => void submitResponse(option.value)}
+                className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-medium transition-all active:scale-95 cursor-pointer disabled:cursor-default ${
+                  isSelected
+                    ? option.activeClass
+                    : "border-white/15 bg-white/5 text-white/80 hover:border-white/30 hover:bg-white/10 hover:text-white"
+                }`}
+              >
+                <span>{option.label}</span>
+                <span className="text-[10px] opacity-75">({count})</span>
+              </button>
+            );
+          })}
         </div>}
         <ul className="mt-3 space-y-1 text-xs text-white/80">
           {summary.participants.map((participant) => <li key={participant.userId} className="flex justify-between gap-3">

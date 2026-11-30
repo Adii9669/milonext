@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useState, useEffect } from 'react';
+import { usePathname } from 'next/navigation';
 import {
   Play,
   Pause,
@@ -31,6 +32,8 @@ function formatTime(seconds: number): string {
 }
 
 export const MiniPlayer: React.FC = () => {
+  const pathname = usePathname();
+  const isConnectRoute = pathname?.startsWith('/connect') ?? false;
   const isFeatureEnabled = isJamEnabled();
 
   const {
@@ -67,7 +70,7 @@ export const MiniPlayer: React.FC = () => {
     setMounted(true);
   }, []);
 
-  if (!isFeatureEnabled || !mounted || !currentStation || isPanelOpen) {
+  if (!isFeatureEnabled || !mounted || !currentStation || isPanelOpen || isConnectRoute) {
     return null;
   }
 
@@ -86,7 +89,11 @@ export const MiniPlayer: React.FC = () => {
     <div
       role="region"
       aria-label="Audio player"
-      className="fixed bottom-4 right-4 z-40 flex items-center gap-3 px-3 py-2.5 rounded-xl bg-[#17171B] border border-[#25252B] shadow-2xl shadow-black/60 backdrop-blur-md max-w-sm sm:max-w-md w-full transition-all duration-300 animate-in fade-in slide-in-from-bottom-2"
+      className="fixed bottom-[calc(64px+env(safe-area-inset-bottom))] right-4 z-40 flex items-center gap-3 px-3 py-2.5 rounded-xl bg-[#17171B] border border-[#25252B] shadow-2xl shadow-black/60 backdrop-blur-md max-w-sm sm:max-w-md w-full transition-all duration-300 animate-in fade-in slide-in-from-bottom-2"
+      style={{
+        left: `max(10px, env(safe-area-inset-left))`,
+        right: `max(10px, env(safe-area-inset-right))`,
+      }}
     >
       {/* Station Avatar / Thumbnail */}
       <div className="relative flex-shrink-0 w-10 h-10 rounded-lg overflow-hidden bg-[#18181C] border border-[#25252B] flex items-center justify-center">

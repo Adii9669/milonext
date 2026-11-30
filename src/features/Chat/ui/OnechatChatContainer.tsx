@@ -8,7 +8,6 @@ import {
   Search,
   Phone,
   Video,
-  PanelRight,
   MoreVertical,
   Plus,
   Paperclip,
@@ -21,6 +20,14 @@ import {
   X,
   Radio,
   Mic,
+  Users,
+  UserPlus,
+  Info,
+  FileText,
+  Image as ImageIcon,
+  Camera,
+  Headphones,
+  BarChart2,
 } from "lucide-react";
 import { isJamEnabled } from "@/src/features/Jam/utils/featureFlag";
 import { Channel } from "@/src/types/channel";
@@ -30,13 +37,19 @@ import { Plan, CreatePlanInput } from "@/src/features/Chat/types/plans";
 import { useChatLogic } from "@/src/hooks/useChatLogic";
 import { createChannelPlan, createDMPlan, getChannelPlans, getDMPlans } from "@/src/features/Chat/api/planApi";
 import { CreatePlanModal } from "@/src/features/Chat/ui/CreatePlanModal";
+import { prefetchPlanParticipants } from "@/src/features/Chat/ui/PlanParticipationPanel";
 import { SidebarToggleIcon } from "@/src/shared/components/icons/SidebarIcons";
 import { PlaceMessageDialog } from "@/src/features/Chat/ui/PlaceMessageDialog";
 import { PlanRealtimeEvent } from "@/src/features/Chat/hooks/useWebsocket";
 import { OnechatMessageList } from "./OnechatMessageList";
 import { useAudioRecorder } from "@/src/features/Chat/hooks/useAudioRecorder";
+import {
+  GoogleMapsPreviewCard,
+  parseGoogleMapsLink,
+} from "@/src/features/Chat/utils/mapsLink";
 import { VoiceRecorderBar } from "@/src/features/Chat/ui/VoiceRecorderBar";
 import { useJamStore } from "@/src/features/Jam/store/useJamStore";
+import { EqualizerBars } from "@/src/features/Jam/ui/EqualizerBars";
 import { createJamMessageContent } from "@/src/features/Jam/utils/jamMessage";
 import {
   DropdownMenu,
@@ -61,7 +74,6 @@ interface OnechatChatContainerProps {
   sendMessage: (msg: SendMessagePayload) => void;
   connected: boolean;
   sendDelivered?: (messageId: string) => void;
-  sendRead?: (messageId: string) => void;
   currentUser?: { id?: string; name?: string; username?: string } | null;
   typing?: unknown;
   getTypingUsers?: (channelId: string) => string[];
@@ -73,6 +85,7 @@ interface OnechatChatContainerProps {
   onToggleSidebar: () => void;
   rightPanelOpen: boolean;
   onToggleRightPanel: () => void;
+  onOpenMembersPanel?: () => void;
   planEvents?: PlanRealtimeEvent[];
   onPlansUpdated?: (plans: Plan[]) => void;
 }
@@ -86,7 +99,6 @@ export function OnechatChatContainer({
   sendMessage,
   connected,
   sendDelivered,
-  sendRead,
   getTypingUsers,
   onBack,
   channelMembers = [],
@@ -94,6 +106,7 @@ export function OnechatChatContainer({
   onToggleSidebar,
   rightPanelOpen,
   onToggleRightPanel,
+  onOpenMembersPanel,
   planEvents = [],
   onPlansUpdated,
 }: OnechatChatContainerProps) {
@@ -116,8 +129,8 @@ export function OnechatChatContainer({
     messages,
     deletedMessageIds,
     sendMessage,
+    connected,
     sendDelivered,
-    sendRead,
   });
 
   const typingNames = channel ? getTypingUsers?.(channel.id) ?? [] : [];
@@ -127,8 +140,10 @@ export function OnechatChatContainer({
   const [placeDialogOpen, setPlaceDialogOpen] = useState(false);
   const [toolsOpen, setToolsOpen] = useState(false);
   const [planRefreshToken, setPlanRefreshToken] = useState(0);
+  const [dismissedPreviewUrl, setDismissedPreviewUrl] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const toolsContainerRef = useRef<HTMLDivElement>(null);
   const planRequestID = useRef(0);
   const processedPlanEventIDs = useRef(new Set<string>());
   const onPlansUpdatedRef = useRef(onPlansUpdated);
@@ -185,11 +200,54 @@ export function OnechatChatContainer({
     }
   };
 
+  const composerMapsPreview = React.useMemo(
+    () => parseGoogleMapsLink(input),
+    [input]
+  );
+  const showComposerMapsPreview =
+    !!composerMapsPreview && dismissedPreviewUrl !== composerMapsPreview.url;
+
+  useEffect(() => {
+    if (
+      dismissedPreviewUrl &&
+      (!composerMapsPreview || composerMapsPreview.url !== dismissedPreviewUrl)
+    ) {
+      setDismissedPreviewUrl(null);
+    }
+  }, [composerMapsPreview, dismissedPreviewUrl]);
+
   // Keep the callback in a ref so an inline parent callback cannot make
   // reloadPlans change identity and retrigger its own fetch effect.
   useEffect(() => {
     onPlansUpdatedRef.current = onPlansUpdated;
   }, [onPlansUpdated]);
+
+  // Close the attachment menu when clicking anywhere outside or pressing Escape
+  useEffect(() => {
+    if (!toolsOpen) return;
+
+    const handlePointerDown = (event: PointerEvent) => {
+      if (
+        toolsContainerRef.current &&
+        !toolsContainerRef.current.contains(event.target as Node)
+      ) {
+        setToolsOpen(false);
+      }
+    };
+
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        setToolsOpen(false);
+      }
+    };
+
+    document.addEventListener("pointerdown", handlePointerDown);
+    document.addEventListener("keydown", handleKeyDown);
+    return () => {
+      document.removeEventListener("pointerdown", handlePointerDown);
+      document.removeEventListener("keydown", handleKeyDown);
+    };
+  }, [toolsOpen]);
 
   // Auto-resize composer textarea
   useEffect(() => {
@@ -213,6 +271,7 @@ export function OnechatChatContainer({
     try {
       const res = await req;
       if (reqID === planRequestID.current) {
+        prefetchPlanParticipants(res.map((p) => p.id));
         setPlans(res);
         onPlansUpdatedRef.current?.(res);
       }
@@ -298,8 +357,23 @@ export function OnechatChatContainer({
     else if (friend) sendMessage({ type: "dm", receiverId: friend.id, content });
   };
 
+  const triggerFilePicker = (accept?: string, capture?: string) => {
+    const inputEl = fileInputRef.current;
+    if (!inputEl) return;
+    inputEl.accept = accept || "";
+    if (capture) {
+      inputEl.setAttribute("capture", capture);
+    } else {
+      inputEl.removeAttribute("capture");
+    }
+    inputEl.click();
+    setToolsOpen(false);
+  };
+
   const isJamFeatureEnabled = isJamEnabled();
   const currentJamStation = useJamStore((s) => s.currentStation);
+  const jamPlaybackState = useJamStore((s) => s.playbackState);
+  const isJamPlaying = Boolean(currentJamStation && jamPlaybackState === "playing");
   const openJamPanel = useJamStore((s) => s.openPanel);
 
   const handleOpenJam = () => {
@@ -416,6 +490,18 @@ export function OnechatChatContainer({
           </div>
 
           <div className="flex items-center gap-0.5 flex-shrink-0">
+            {channel && (
+              <button
+                type="button"
+                onClick={onOpenMembersPanel}
+                aria-label={`View members (${channelMembers.length || 1})`}
+                title={`Members (${channelMembers.length || 1})`}
+                className="w-10 h-10 flex items-center justify-center rounded-full text-[#9ba1a6] hover:text-[#f0f2f5] hover:bg-[#1e2025] transition-colors active:scale-95"
+              >
+                <Users size={19} />
+              </button>
+            )}
+
             <button
               type="button"
               aria-label="Start video call"
@@ -434,6 +520,28 @@ export function OnechatChatContainer({
               <Phone size={19} />
             </button>
 
+            {isJamFeatureEnabled && (
+              <button
+                type="button"
+                onClick={handleOpenJam}
+                aria-label="Onechat Jam"
+                title={
+                  isJamPlaying
+                    ? `Playing: ${currentJamStation?.name}`
+                    : "Onechat Jam"
+                }
+                className={`w-10 h-10 flex items-center justify-center rounded-full hover:bg-[#1e2025] transition-colors active:scale-95 ${
+                  isJamPlaying ? "text-[#A78BFA]" : "text-[#9ba1a6]"
+                }`}
+              >
+                {isJamPlaying ? (
+                  <EqualizerBars isPlaying={true} barColor="bg-[#A78BFA]" />
+                ) : (
+                  <Radio size={19} />
+                )}
+              </button>
+            )}
+
             <DropdownMenu>
               <DropdownMenuTrigger asChild>
                 <button
@@ -446,29 +554,59 @@ export function OnechatChatContainer({
               </DropdownMenuTrigger>
               <DropdownMenuContent
                 align="end"
-                className="w-52 bg-[#17171b] text-[#f0f2f5] border-[#25252b] shadow-2xl rounded-xl p-1.5 z-50"
+                className="w-52 bg-[#17171b] text-[#f4f4f5] border-[#25252b] shadow-2xl rounded-xl p-1.5 z-50"
               >
                 <DropdownMenuItem
-                  className="text-xs focus:bg-[#202026] cursor-pointer rounded-lg px-2.5 py-1.5"
+                  className="text-xs text-[#f4f4f5] focus:bg-[#202026] focus:text-white cursor-pointer rounded-lg px-2.5 py-2 flex items-center gap-2"
                   onClick={onToggleRightPanel}
                 >
-                  {rightPanelOpen ? "Hide Details" : "View Details"}
+                  <Info size={14} className="text-[#A78BFA]" />
+                  <span>{rightPanelOpen ? "Hide Details" : "View Details"}</span>
                 </DropdownMenuItem>
-                <DropdownMenuItem
-                  className="text-xs focus:bg-[#202026] cursor-pointer rounded-lg px-2.5 py-1.5"
-                  onClick={() => setPlanDialogOpen(true)}
-                >
-                  Create a Plan
-                </DropdownMenuItem>
-                {isJamFeatureEnabled && (
+                {channel && onOpenMembersPanel && (
                   <DropdownMenuItem
-                    className="text-xs focus:bg-[#202026] cursor-pointer rounded-lg px-2.5 py-1.5 flex items-center gap-2"
-                    onClick={handleOpenJam}
+                    className="text-xs text-[#f4f4f5] focus:bg-[#202026] focus:text-white cursor-pointer rounded-lg px-2.5 py-2 flex items-center gap-2"
+                    onClick={onOpenMembersPanel}
                   >
-                    <Radio size={14} className="text-[#A78BFA]" />
-                    <span>Open Onechat Jam</span>
+                    <UserPlus size={14} className="text-[#A78BFA]" />
+                    <span>Add Member</span>
                   </DropdownMenuItem>
                 )}
+                <DropdownMenuItem
+                  className="text-xs text-[#f4f4f5] focus:bg-[#202026] focus:text-white cursor-pointer rounded-lg px-2.5 py-2 flex items-center gap-2"
+                  onClick={() => setPlanDialogOpen(true)}
+                >
+                  <Calendar size={14} className="text-[#A78BFA]" />
+                  <span>Create a Plan</span>
+                </DropdownMenuItem>
+                {isJamFeatureEnabled && (
+                  <>
+                    <DropdownMenuItem
+                      className="text-xs text-[#f4f4f5] focus:bg-[#202026] focus:text-white cursor-pointer rounded-lg px-2.5 py-2 flex items-center gap-2"
+                      onClick={handleOpenJam}
+                    >
+                      <Radio size={14} className="text-[#A78BFA]" />
+                      <span>Browse Jam Stations</span>
+                    </DropdownMenuItem>
+                    {currentJamStation && (
+                      <DropdownMenuItem
+                        className="text-xs text-[#f4f4f5] focus:bg-[#202026] focus:text-white cursor-pointer rounded-lg px-2.5 py-2 flex items-center gap-2"
+                        onClick={handleShareJam}
+                      >
+                        <Radio size={14} className="text-[#A78BFA]" />
+                        <span>Share Jam in Chat</span>
+                      </DropdownMenuItem>
+                    )}
+                  </>
+                )}
+                <DropdownMenuSeparator className="bg-[#25252b] my-1" />
+                <DropdownMenuItem
+                  className="text-xs text-[#f4f4f5] focus:bg-[#202026] focus:text-white cursor-pointer rounded-lg px-2.5 py-2 flex items-center gap-2"
+                  onClick={() => setPlaceDialogOpen(true)}
+                >
+                  <MapPin size={14} className="text-[#A78BFA]" />
+                  <span>Share Place Coordinates</span>
+                </DropdownMenuItem>
               </DropdownMenuContent>
             </DropdownMenu>
           </div>
@@ -523,8 +661,20 @@ export function OnechatChatContainer({
           </button>
         </div>
 
-        {/* Right Action Icons (Search, Phone, Video, Toggle Panel, More) */}
+        {/* Right Action Icons (Members, Search, Phone, Video, Jam, More) */}
         <div className="oc-chat-topbar-actions">
+          {channel && (
+            <button
+              type="button"
+              onClick={onOpenMembersPanel}
+              className="oc-btn-icon"
+              title={`View channel members (${channelMembers.length || 1})`}
+              aria-label={`View channel members (${channelMembers.length || 1})`}
+            >
+              <Users size={18} />
+            </button>
+          )}
+
           <button
             type="button"
             className="oc-btn-icon"
@@ -558,23 +708,21 @@ export function OnechatChatContainer({
             <button
               type="button"
               onClick={handleOpenJam}
-              className="oc-btn-icon"
-              title="Onechat Jam (Background Radio & Music)"
+              className={`oc-btn-icon ${isJamPlaying ? "text-[#A78BFA]" : ""}`}
+              title={
+                isJamPlaying
+                  ? `Playing: ${currentJamStation?.name} (Click to open Jam)`
+                  : "Onechat Jam (Background Radio & Music)"
+              }
               aria-label="Onechat Jam"
             >
-              <Radio size={18} />
+              {isJamPlaying ? (
+                <EqualizerBars isPlaying={true} barColor="bg-[#A78BFA]" />
+              ) : (
+                <Radio size={18} />
+              )}
             </button>
           )}
-
-          <button
-            type="button"
-            onClick={onToggleRightPanel}
-            className={`oc-btn-icon ${rightPanelOpen ? "active" : ""}`}
-            title={rightPanelOpen ? "Hide details panel" : "Show details panel"}
-            aria-label="Toggle details panel"
-          >
-            <PanelRight size={18} />
-          </button>
 
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
@@ -589,46 +737,58 @@ export function OnechatChatContainer({
             </DropdownMenuTrigger>
             <DropdownMenuContent
               align="end"
-              className="w-48 bg-[#17171b] text-[#f4f4f5] border-[#25252b]"
+              className="w-52 bg-[#17171b] text-[#f4f4f5] border-[#25252b] shadow-2xl rounded-xl p-1.5 z-50"
             >
               <DropdownMenuItem
-                className="text-xs focus:bg-[#202026] cursor-pointer"
+                className="text-xs text-[#f4f4f5] focus:bg-[#202026] focus:text-white cursor-pointer rounded-lg px-2.5 py-2 flex items-center gap-2"
                 onClick={onToggleRightPanel}
               >
-                {rightPanelOpen ? "Hide Details" : "View Details"}
+                <Info size={14} className="text-[#A78BFA]" />
+                <span>{rightPanelOpen ? "Hide Details" : "View Details"}</span>
               </DropdownMenuItem>
+              {channel && onOpenMembersPanel && (
+                <DropdownMenuItem
+                  className="text-xs text-[#f4f4f5] focus:bg-[#202026] focus:text-white cursor-pointer rounded-lg px-2.5 py-2 flex items-center gap-2"
+                  onClick={onOpenMembersPanel}
+                >
+                  <UserPlus size={14} className="text-[#A78BFA]" />
+                  <span>Add Member</span>
+                </DropdownMenuItem>
+              )}
               <DropdownMenuItem
-                className="text-xs focus:bg-[#202026] cursor-pointer"
+                className="text-xs text-[#f4f4f5] focus:bg-[#202026] focus:text-white cursor-pointer rounded-lg px-2.5 py-2 flex items-center gap-2"
                 onClick={() => setPlanDialogOpen(true)}
               >
-                Create a Plan
+                <Calendar size={14} className="text-[#A78BFA]" />
+                <span>Create a Plan</span>
               </DropdownMenuItem>
               {isJamFeatureEnabled && (
                 <>
                   <DropdownMenuItem
-                    className="text-xs focus:bg-[#202026] cursor-pointer flex items-center gap-2"
+                    className="text-xs text-[#f4f4f5] focus:bg-[#202026] focus:text-white cursor-pointer rounded-lg px-2.5 py-2 flex items-center gap-2"
                     onClick={handleOpenJam}
                   >
-                    <Radio size={13} className="text-[#A78BFA]" />
+                    <Radio size={14} className="text-[#A78BFA]" />
                     <span>Browse Jam Stations</span>
                   </DropdownMenuItem>
                   {currentJamStation && (
                     <DropdownMenuItem
-                      className="text-xs focus:bg-[#202026] cursor-pointer flex items-center gap-2"
+                      className="text-xs text-[#f4f4f5] focus:bg-[#202026] focus:text-white cursor-pointer rounded-lg px-2.5 py-2 flex items-center gap-2"
                       onClick={handleShareJam}
                     >
-                      <Radio size={13} className="text-[#A78BFA]" />
+                      <Radio size={14} className="text-[#A78BFA]" />
                       <span>Share Jam in Chat</span>
                     </DropdownMenuItem>
                   )}
                 </>
               )}
-              <DropdownMenuSeparator className="bg-[#25252b]" />
+              <DropdownMenuSeparator className="bg-[#25252b] my-1" />
               <DropdownMenuItem
-                className="text-xs text-[#f4f4f5] focus:bg-[#202026] cursor-pointer"
+                className="text-xs text-[#f4f4f5] focus:bg-[#202026] focus:text-white cursor-pointer rounded-lg px-2.5 py-2 flex items-center gap-2"
                 onClick={() => setPlaceDialogOpen(true)}
               >
-                Share Place Coordinates
+                <MapPin size={14} className="text-[#A78BFA]" />
+                <span>Share Place Coordinates</span>
               </DropdownMenuItem>
             </DropdownMenuContent>
           </DropdownMenu>
@@ -680,78 +840,91 @@ export function OnechatChatContainer({
       </AnimatePresence>
 
       {/* ── Fixed Message Composer (Divriots Mobile Stack Style) ──── */}
-      <div className="oc-composer-container fixed bottom-0 inset-x-0 z-50 pb-safe bg-[#121316]/95 backdrop-blur-xl border-t border-[#22242a] shadow-[0_-2px_16px_rgba(0,0,0,0.5)] md:relative md:bg-transparent md:border-0 md:shadow-none md:pb-0 px-2 py-2 md:p-3">
-        {/* Quick Tools Popover */}
+      <div
+        ref={toolsContainerRef}
+        className="oc-composer-container fixed bottom-0 inset-x-0 z-50 pb-safe bg-[#121316]/95 backdrop-blur-xl border-t border-[#22242a] shadow-[0_-2px_16px_rgba(0,0,0,0.5)] md:relative md:bg-transparent md:border-0 md:shadow-none md:pb-0 px-2 py-2 md:p-3"
+      >
+        {/* Vertical Attachment & Action Menu (WhatsApp-style) */}
         <AnimatePresence>
           {toolsOpen && (
             <motion.div
-              initial={{ opacity: 0, y: 6 }}
-              animate={{ opacity: 1, y: 0 }}
-              exit={{ opacity: 0, y: 6 }}
-              transition={{ duration: 0.15 }}
-              className="flex items-center gap-2 mb-2 p-1.5 rounded-lg bg-[#17171b] border border-[#25252b] shadow-lg w-max"
+              initial={{ opacity: 0, y: 8, scale: 0.96 }}
+              animate={{ opacity: 1, y: 0, scale: 1 }}
+              exit={{ opacity: 0, y: 8, scale: 0.96 }}
+              transition={{ duration: 0.15, ease: [0.22, 1, 0.36, 1] }}
+              role="menu"
+              aria-label="Composer attachments and actions"
+              className="absolute bottom-full left-2 sm:left-3 mb-2 z-50 w-56 rounded-2xl bg-[#1E1E24] border border-[#2E2E38] shadow-2xl shadow-black/60 p-1.5 flex flex-col gap-0.5"
             >
-              <button
-                type="button"
-                onClick={() => {
-                  fileInputRef.current?.click();
-                  setToolsOpen(false);
-                }}
-                className="px-2.5 py-1.5 text-xs text-[#a1a1aa] hover:text-[#f4f4f5] hover:bg-[#202026] rounded-md flex items-center gap-1.5 font-medium transition-colors"
-              >
-                <FileIcon size={14} className="text-[#A78BFA]" />
-                <span>Upload file</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => {
-                  setPlanDialogOpen(true);
-                  setToolsOpen(false);
-                }}
-                className="px-2.5 py-1.5 text-xs text-[#a1a1aa] hover:text-[#f4f4f5] hover:bg-[#202026] rounded-md flex items-center gap-1.5 font-medium transition-colors"
-              >
-                <Calendar size={14} className="text-[#A78BFA]" />
-                <span>Create plan</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => {
-                  setPlaceDialogOpen(true);
-                  setToolsOpen(false);
-                }}
-                className="px-2.5 py-1.5 text-xs text-[#a1a1aa] hover:text-[#f4f4f5] hover:bg-[#202026] rounded-md flex items-center gap-1.5 font-medium transition-colors"
-              >
-                <MapPin size={14} className="text-[#A78BFA]" />
-                <span>Share place</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => {
-                  setInput("Poll: ");
-                  setToolsOpen(false);
-                }}
-                className="px-2.5 py-1.5 text-xs text-[#a1a1aa] hover:text-[#f4f4f5] hover:bg-[#202026] rounded-md flex items-center gap-1.5 font-medium transition-colors"
-              >
-                <Vote size={14} className="text-[#A78BFA]" />
-                <span>Create poll</span>
-              </button>
-
-              {isJamFeatureEnabled && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    handleOpenJam();
-                    setToolsOpen(false);
-                  }}
-                  className="px-2.5 py-1.5 text-xs text-[#a1a1aa] hover:text-[#f4f4f5] hover:bg-[#202026] rounded-md flex items-center gap-1.5 font-medium transition-colors"
-                >
-                  <Radio size={14} className="text-[#A78BFA]" />
-                  <span>Start a Jam</span>
-                </button>
-              )}
+                {[
+                  {
+                    label: "Document",
+                    icon: FileText,
+                    color: "text-[#8B5CF6]",
+                    onClick: () =>
+                      triggerFilePicker(".pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.txt,.csv,.zip,.rar"),
+                  },
+                  {
+                    label: "Photos & videos",
+                    icon: ImageIcon,
+                    color: "text-[#3B82F6]",
+                    onClick: () => triggerFilePicker("image/*,video/*"),
+                  },
+                  {
+                    label: "Camera",
+                    icon: Camera,
+                    color: "text-[#EC4899]",
+                    onClick: () => triggerFilePicker("image/*,video/*", "environment"),
+                  },
+                  {
+                    label: "Audio",
+                    icon: Headphones,
+                    color: "text-[#F97316]",
+                    onClick: () => triggerFilePicker("audio/*"),
+                  },
+                  {
+                    label: "Location",
+                    icon: MapPin,
+                    color: "text-[#10B981]",
+                    onClick: () => {
+                      setPlaceDialogOpen(true);
+                      setToolsOpen(false);
+                    },
+                  },
+                  {
+                    label: "Poll",
+                    icon: BarChart2,
+                    color: "text-[#F59E0B]",
+                    onClick: () => {
+                      setInput("Poll: ");
+                      setToolsOpen(false);
+                      setTimeout(() => textareaRef.current?.focus(), 40);
+                    },
+                  },
+                  {
+                    label: "Event / Plan",
+                    icon: Calendar,
+                    color: "text-[#F43F5E]",
+                    onClick: () => {
+                      setPlanDialogOpen(true);
+                      setToolsOpen(false);
+                    },
+                  },
+                ].map((item) => {
+                  const Icon = item.icon;
+                  return (
+                    <button
+                      key={item.label}
+                      type="button"
+                      role="menuitem"
+                      onClick={item.onClick}
+                      className="w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-sm font-medium text-[#F4F4F5] hover:bg-[#2A2A34] active:scale-[0.99] transition-colors text-left cursor-pointer"
+                    >
+                      <Icon size={18} className={`${item.color} shrink-0`} />
+                      <span>{item.label}</span>
+                    </button>
+                  );
+                })}
             </motion.div>
           )}
         </AnimatePresence>
@@ -782,6 +955,15 @@ export function OnechatChatContainer({
           <div className="mb-2 px-3 py-1.5 rounded-lg bg-red-500/10 border border-red-500/20 text-red-400 text-xs flex items-center justify-between">
             <span>{recorderError}</span>
           </div>
+        )}
+
+        {/* Link Preview Bar (Google Maps) */}
+        {showComposerMapsPreview && composerMapsPreview && (
+          <GoogleMapsPreviewCard
+            parsed={composerMapsPreview}
+            variant="composer"
+            onDismiss={() => setDismissedPreviewUrl(composerMapsPreview.url)}
+          />
         )}
 
         {/* Composer Form / Row */}
@@ -826,6 +1008,18 @@ export function OnechatChatContainer({
               disabled={!connected || uploading || isRecording || !!audioUrl}
               className="w-full bg-transparent border-0 outline-none text-[#f0f2f5] placeholder:text-[#8A8A8A] text-sm focus:ring-0 p-0 resize-none max-h-24 leading-snug"
             />
+
+            {/* Upload file button */}
+            <button
+              type="button"
+              onClick={() => triggerFilePicker()}
+              disabled={!connected || uploading}
+              className="w-8 h-8 flex items-center justify-center rounded-md text-[#9ba1a6] hover:text-[#f0f2f5] transition-colors shrink-0 cursor-pointer disabled:opacity-50"
+              title="Upload file"
+              aria-label="Upload file"
+            >
+              <Paperclip size={18} />
+            </button>
 
             {/* Emoji button */}
             <button
@@ -880,6 +1074,7 @@ export function OnechatChatContainer({
         onClose={() => setPlanDialogOpen(false)}
         onCreatePlan={handleCreatePlan}
         conversationName={displayName}
+        isChannel={Boolean(channel)}
       />
 
       {/* Place Message Modal */}

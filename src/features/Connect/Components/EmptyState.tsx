@@ -2,29 +2,39 @@
 
 import React from "react";
 import { Plus, UserPlus, Hash } from "lucide-react";
-import CreateModal from "@/src/shared/components/Modals/CreateModal";
+import CreateChannelModal from "./CreateChannelModal";
 import { SidebarToggleIcon } from "@/src/shared/components/icons/SidebarIcons";
 import { useChannelStore } from "@/src/app/stores/channelStores";
+import * as channelApi from "@/src/lib/channel/api";
+import type { Friends } from "@/src/types/friends";
 import Link from "next/link";
 
 interface EmptyStateProps {
-  onCreateChannel?: (name: string) => Promise<void> | void;
+  onCreateChannel?: (name: string, memberIds: string[]) => Promise<void> | void;
+  friends?: Friends[];
   sidebarCollapsed?: boolean;
   onToggleSidebar?: () => void;
 }
 
 export default function EmptyState({
   onCreateChannel,
+  friends = [],
   sidebarCollapsed,
   onToggleSidebar,
 }: EmptyStateProps) {
   const { createChannel: storeCreateChannel } = useChannelStore();
 
-  const handleCreate = async (name: string) => {
+  const handleCreate = async (name: string, memberIds: string[]) => {
     if (onCreateChannel) {
-      await onCreateChannel(name);
+      await onCreateChannel(name, memberIds);
     } else {
-      await storeCreateChannel(name);
+      const created: any = await storeCreateChannel(name);
+      const channelId = created?.id || created?.channel?.id;
+      if (channelId && memberIds.length > 0) {
+        await Promise.allSettled(
+          memberIds.map((uid) => channelApi.addChannelMember(channelId, uid))
+        );
+      }
     }
   };
 
@@ -44,12 +54,9 @@ export default function EmptyState({
           </p>
         </div>
         <div className="flex flex-wrap items-center justify-center gap-3 pt-2">
-          <CreateModal
-            title="Create a Channel"
-            description="Enter a name for your new channel to start messaging."
-            placeholder="Channel name"
-            confirmText="Create Channel"
-            onConfirm={handleCreate}
+          <CreateChannelModal
+            onCreateChannel={handleCreate}
+            friends={friends}
           >
             <button
               type="button"
@@ -58,7 +65,7 @@ export default function EmptyState({
               <Plus size={16} />
               <span>Create Channel</span>
             </button>
-          </CreateModal>
+          </CreateChannelModal>
           <Link
             href="/friend-requests"
             className="inline-flex items-center gap-2 px-4 py-2.5 rounded-lg bg-[var(--oc-bg-surface)] hover:bg-[var(--oc-bg-hover)] text-[#f4f4f5] border border-[var(--oc-border)] text-xs font-semibold transition-colors"

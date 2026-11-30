@@ -12,6 +12,9 @@ import {
   Pause,
   Mic,
   Image as ImageIcon,
+  Loader2,
+  MapPin,
+  ExternalLink,
 } from "lucide-react";
 import { Message } from "@/src/features/Chat/types/messages";
 import { Plan } from "@/src/features/Chat/types/plans";
@@ -20,6 +23,10 @@ import { OnechatPlanCard } from "./OnechatPlanCard";
 import { parseJamMessage } from "@/src/features/Jam/utils/jamMessage";
 import { OnechatJamCard } from "@/src/features/Jam/ui/OnechatJamCard";
 import { VoiceMessagePlayer } from "./VoiceMessagePlayer";
+import {
+  GoogleMapsPreviewCard,
+  parseGoogleMapsLink,
+} from "@/src/features/Chat/utils/mapsLink";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -262,26 +269,11 @@ export function OnechatMessageList({
                               : "bg-[#1F1F1F] border-[#333338] text-[#f0f2f5] rounded-bl-[2px]"
                           }`}
                         >
-                          <div className="relative w-full h-44 rounded-[8px] overflow-hidden bg-[#24262c]">
-                            <img
-                              src={`${process.env.NEXT_PUBLIC_API_URL}${item.message.filePreviewUrl || item.message.fileUrl}`}
-                              alt={item.message.fileName || "Image"}
-                              loading="lazy"
-                              className="w-full h-full object-cover"
-                            />
-                            <div className="absolute inset-0 bg-gradient-to-t from-[#0b0c0e]/85 via-transparent to-transparent" />
-                            <div className="absolute bottom-2.5 left-3 right-3 flex items-center justify-between text-white">
-                              <div className="flex items-center gap-1.5 min-w-0">
-                                <ImageIcon size={16} className="text-[#A78BFA] shrink-0" />
-                                <span className="text-xs text-white font-medium truncate">
-                                  {item.message.fileName || "attachment.png"}
-                                </span>
-                              </div>
-                              <span className="text-[11px] text-white/70 shrink-0 ml-2">
-                                {formatFileSize(item.message.fileSize)}
-                              </span>
-                            </div>
-                          </div>
+                          <InlineImageAttachment
+                            src={`${process.env.NEXT_PUBLIC_API_URL}${item.message.filePreviewUrl || item.message.fileUrl}`}
+                            fileName={item.message.fileName}
+                            fileSize={item.message.fileSize}
+                          />
                           {item.message.content && (
                             <div className="px-2 pb-1">
                               <p className="text-sm leading-relaxed">{item.message.content}</p>
@@ -324,31 +316,148 @@ export function OnechatMessageList({
                             </div>
                           )}
 
-                          {/* Text Content with Inline Float Timestamp */}
-                          <div className="oc-msg-body">
-                            {item.message.content && (
-                              <span className="oc-msg-text">
-                                {item.message.content}
-                              </span>
-                            )}
+                          {/* Text Content / Maps Preview / Place Card with Inline Float Timestamp */}
+                          {(() => {
+                            const parsedMapsLink = item.message.content
+                              ? parseGoogleMapsLink(item.message.content)
+                              : null;
 
-                            <span className="oc-msg-meta">
-                              <span className="oc-msg-time">
-                                {formatMessageTime(item.time)}
-                              </span>
-                              {item.message.isMine && (
-                                <span className="oc-msg-status">
-                                  {item.message.status === "read" ? (
-                                    <CheckCheck size={13} className="text-[#E9D5FF]" />
-                                  ) : item.message.status === "delivered" ? (
-                                    <CheckCheck size={13} className="opacity-90" />
-                                  ) : (
-                                    <Check size={13} className="opacity-75" />
+                            if (parsedMapsLink) {
+                              return (
+                                <div className="space-y-2">
+                                  <GoogleMapsPreviewCard
+                                    parsed={parsedMapsLink}
+                                    variant="bubble"
+                                    isMine={item.message.isMine}
+                                  />
+
+                                  <div className="oc-msg-body">
+                                    <span className="oc-msg-text">
+                                      {renderMessageTextWithLinks(
+                                        parsedMapsLink.label
+                                          ? parsedMapsLink.url
+                                          : item.message.content!
+                                      )}
+                                    </span>
+
+                                    <span className="oc-msg-meta">
+                                      <span className="oc-msg-time">
+                                        {formatMessageTime(item.time)}
+                                      </span>
+                                      {item.message.isMine && (
+                                        <span className="oc-msg-status">
+                                          {item.message.status === "read" ? (
+                                            <CheckCheck size={13} className="text-[#E9D5FF]" />
+                                          ) : item.message.status === "delivered" ? (
+                                            <CheckCheck size={13} className="opacity-90" />
+                                          ) : (
+                                            <Check size={13} className="opacity-75" />
+                                          )}
+                                        </span>
+                                      )}
+                                    </span>
+                                  </div>
+                                </div>
+                              );
+                            }
+
+                            const parsedPlace = item.message.content
+                              ? parsePlaceMessage(item.message.content)
+                              : null;
+
+                            if (parsedPlace) {
+                              return (
+                                <div className="space-y-1.5">
+                                  <a
+                                    href={parsedPlace.url}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    className={`flex items-center gap-3 p-2.5 rounded-xl border transition-colors ${
+                                      item.message.isMine
+                                        ? "bg-black/20 border-white/20 hover:bg-black/30 text-white"
+                                        : "bg-[#17171B] border-[#2C2C36] hover:border-[#6E53CC]/60 text-[#F4F4F5]"
+                                    }`}
+                                  >
+                                    {/* Google Maps Style Pin Badge */}
+                                    <div className="w-10 h-10 rounded-lg bg-white flex items-center justify-center shrink-0 shadow-xs">
+                                      <svg viewBox="0 0 24 24" className="w-6 h-6" aria-hidden="true">
+                                        <path fill="#EA4335" d="M12 2C8.13 2 5 5.13 5 9c0 5.25 7 13 7 13s7-7.75 7-13c0-3.87-3.13-7-7-7z" />
+                                        <path fill="#4285F4" d="M12 2v7h7c0-3.87-3.13-7-7-7z" opacity="0.9" />
+                                        <path fill="#FBBC04" d="M5 9c0 2.13 1.07 4.74 2.55 7.11L12 9H5z" opacity="0.9" />
+                                        <path fill="#34A853" d="M7.55 16.11C9.5 19.22 12 22 12 22s2.5-2.78 4.45-5.89L12 9l-4.45 7.11z" opacity="0.9" />
+                                        <circle cx="12" cy="9" r="2.7" fill="#FFFFFF" />
+                                      </svg>
+                                    </div>
+
+                                    <div className="min-w-0 flex-1">
+                                      <span className="block text-xs sm:text-sm font-semibold underline underline-offset-2 truncate">
+                                        {parsedPlace.name}
+                                      </span>
+                                      <span
+                                        className={`mt-0.5 inline-flex items-center gap-1 text-[11px] ${
+                                          item.message.isMine ? "text-white/80" : "text-[#A78BFA]"
+                                        }`}
+                                      >
+                                        <MapPin size={11} />
+                                        <span>Open in Google Maps</span>
+                                        <ExternalLink size={10} />
+                                      </span>
+                                    </div>
+                                  </a>
+
+                                  {parsedPlace.note && (
+                                    <div className="whitespace-pre-wrap break-words">
+                                      {renderMessageTextWithLinks(parsedPlace.note)}
+                                    </div>
+                                  )}
+
+                                  <div className="flex justify-end items-center gap-1">
+                                    <span className="oc-msg-time">
+                                      {formatMessageTime(item.time)}
+                                    </span>
+                                    {item.message.isMine && (
+                                      <span className="oc-msg-status">
+                                        {item.message.status === "read" ? (
+                                          <CheckCheck size={13} className="text-[#E9D5FF]" />
+                                        ) : item.message.status === "delivered" ? (
+                                          <CheckCheck size={13} className="opacity-90" />
+                                        ) : (
+                                          <Check size={13} className="opacity-75" />
+                                        )}
+                                      </span>
+                                    )}
+                                  </div>
+                                </div>
+                              );
+                            }
+
+                            return (
+                              <div className="oc-msg-body">
+                                {item.message.content && (
+                                  <span className="oc-msg-text">
+                                    {renderMessageTextWithLinks(item.message.content)}
+                                  </span>
+                                )}
+
+                                <span className="oc-msg-meta">
+                                  <span className="oc-msg-time">
+                                    {formatMessageTime(item.time)}
+                                  </span>
+                                  {item.message.isMine && (
+                                    <span className="oc-msg-status">
+                                      {item.message.status === "read" ? (
+                                        <CheckCheck size={13} className="text-[#E9D5FF]" />
+                                      ) : item.message.status === "delivered" ? (
+                                        <CheckCheck size={13} className="opacity-90" />
+                                      ) : (
+                                        <Check size={13} className="opacity-75" />
+                                      )}
+                                    </span>
                                   )}
                                 </span>
-                              )}
-                            </span>
-                          </div>
+                              </div>
+                            );
+                          })()}
                         </div>
                       )}
                     </div>
@@ -377,6 +486,110 @@ export function OnechatMessageList({
 
       {/* Auto-scroll Anchor */}
       <div ref={endRef as React.RefObject<HTMLDivElement>} />
+    </div>
+  );
+}
+
+function parsePlaceMessage(
+  content: string
+): { name: string; url: string; note: string } | null {
+  if (!content.startsWith("Place:")) return null;
+  const [title, ...lines] = content.split("\n");
+  const rawName = title?.replace(/^Place:\s*/i, "").trim();
+  if (!rawName) return null;
+
+  const urlIndex = lines.findIndex((line) => /^https?:\/\//i.test(line.trim()));
+  const url =
+    lines[urlIndex]?.trim() ||
+    `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(rawName)}`;
+  const note = lines.filter((_, index) => index !== urlIndex).join("\n").trim();
+
+  return { name: rawName, url, note };
+}
+
+function renderMessageTextWithLinks(text: string): React.ReactNode {
+  const urlRegex = /(https?:\/\/[^\s]+)/g;
+  const parts = text.split(urlRegex);
+  if (parts.length === 1) return text;
+
+  return parts.map((part, idx) =>
+    /^https?:\/\//i.test(part) ? (
+      <a
+        key={idx}
+        href={part}
+        target="_blank"
+        rel="noopener noreferrer"
+        className="underline underline-offset-2 hover:opacity-85 break-all"
+      >
+        {part}
+      </a>
+    ) : (
+      <React.Fragment key={idx}>{part}</React.Fragment>
+    )
+  );
+}
+
+function InlineImageAttachment({
+  src,
+  fileName,
+  fileSize,
+}: {
+  src: string;
+  fileName?: string;
+  fileSize?: number;
+}) {
+  const [status, setStatus] = useState<"loading" | "loaded" | "error">("loading");
+
+  return (
+    <div className="relative w-[260px] sm:w-[320px] max-w-full h-44 rounded-[8px] overflow-hidden bg-[#1B1B22]">
+      {status !== "error" && (
+        <img
+          src={src}
+          alt={fileName || "Image"}
+          loading="lazy"
+          onLoad={() => setStatus("loaded")}
+          onError={() => setStatus("error")}
+          className={`w-full h-full object-cover transition-opacity duration-300 ${
+            status === "loaded" ? "opacity-100" : "opacity-0"
+          }`}
+        />
+      )}
+
+      {/* Blurred loading / error backdrop */}
+      {status !== "loaded" && (
+        <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 bg-[#1A1A24]/75 backdrop-blur-md">
+          {status === "loading" ? (
+            <>
+              <div className="w-9 h-9 rounded-full bg-[#6E53CC]/20 border border-[#6E53CC]/40 flex items-center justify-center">
+                <Loader2 size={18} className="animate-spin text-[#A78BFA]" />
+              </div>
+              <span className="text-[11px] font-medium text-[#C4B5FD]">
+                Loading image…
+              </span>
+            </>
+          ) : (
+            <>
+              <ImageIcon size={22} className="text-[#71717A]" />
+              <span className="text-[11px] text-[#A1A1AA]">
+                Preview unavailable
+              </span>
+            </>
+          )}
+        </div>
+      )}
+
+      <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-[#0b0c0e]/85 via-transparent to-transparent" />
+      <div className="absolute bottom-2.5 left-3 right-3 flex items-center justify-between text-white">
+        <div className="flex items-center gap-1.5 min-w-0">
+          <ImageIcon size={16} className="text-[#A78BFA] shrink-0" />
+          <span className="text-xs text-white font-medium truncate">
+            {fileName || "attachment.png"}
+          </span>
+        </div>
+        <span className="text-[11px] text-white/70 shrink-0 ml-2">
+          {formatFileSize(fileSize)}
+        </span>
+      </div>
     </div>
   );
 }

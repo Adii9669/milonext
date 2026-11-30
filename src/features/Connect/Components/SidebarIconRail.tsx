@@ -9,8 +9,10 @@ import {
   Compass,
   Radio,
   LogOut,
+  Inbox,
 } from "lucide-react";
 import { isJamEnabled } from "@/src/features/Jam/utils/featureFlag";
+import { isGroupInvitesEnabled } from "@/src/features/Channels/utils/featureFlag";
 import { Channel } from "@/src/types/channel";
 import { Friends } from "@/src/types/friends";
 import { Message } from "@/src/features/Chat/types/messages";
@@ -27,8 +29,9 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/src/shared/components/ui/dropdown-menu";
+import { hapticsLight } from "@/src/shared/hooks/useHaptics";
 
-export type NavTab = "chats" | "friends" | "channels" | "plans" | "explore" | "jam";
+export type NavTab = "chats" | "friends" | "channels" | "invites" | "plans" | "explore" | "jam";
 
 export type RecentChat =
   | { type: "channel"; channel: Channel }
@@ -42,6 +45,7 @@ interface SidebarIconRailProps {
   selectedFriend?: Friends | null;
   recentChats?: RecentChat[];
   incomingRequestCount?: number;
+  pendingInviteCount?: number;
   user?: {
     id?: string;
     name?: string;
@@ -65,6 +69,7 @@ const NAV_ITEMS: Array<{
   { id: "chats", label: "Chats", icon: MessageSquare },
   { id: "friends", label: "Friends", icon: Users },
   { id: "channels", label: "Channels", icon: Hash },
+  { id: "invites", label: "Invites", icon: Inbox },
   { id: "plans", label: "Plans", icon: CalendarDays },
   { id: "explore", label: "Explore", icon: Compass },
   { id: "jam", label: "Jam", icon: Radio },
@@ -73,6 +78,7 @@ const NAV_ITEMS: Array<{
 export function SidebarIconRail({
   messages = [],
   incomingRequestCount = 0,
+  pendingInviteCount = 0,
   user,
   sidebarCollapsed = false,
   onToggleSidebar,
@@ -84,6 +90,7 @@ export function SidebarIconRail({
   const activeNav = activeNavProp ?? internalActiveNav;
 
   const isJamFeatureEnabled = isJamEnabled();
+  const groupInvitesEnabled = isGroupInvitesEnabled();
   const isJamOpen = useJamStore((s) => s.isPanelOpen);
   const isJamPlaying = useJamStore((s) => s.playbackState === "playing");
 
@@ -141,12 +148,17 @@ export function SidebarIconRail({
     <aside className="oc-sidebar-rail" aria-label="Main Navigation">
       {/* ── Main Navigation Items placed directly at top (WhatsApp style) ── */}
       <nav className="oc-rail-nav pt-3" aria-label="Main navigation">
-        {NAV_ITEMS.filter((item) => item.id !== "jam" || isJamFeatureEnabled).map((item) => {
+        {NAV_ITEMS.filter(
+          (item) =>
+            (item.id !== "jam" || isJamFeatureEnabled) &&
+            (item.id !== "invites" || groupInvitesEnabled)
+        ).map((item) => {
           const Icon = item.icon;
           const isActive =
             activeNav === item.id || (item.id === "jam" && isJamOpen);
           const showBadge =
             (item.id === "friends" && incomingRequestCount > 0) ||
+            (item.id === "invites" && pendingInviteCount > 0) ||
             (item.id === "chats" && hasUnreadChats) ||
             (item.id === "jam" && isJamPlaying);
 
@@ -171,7 +183,10 @@ export function SidebarIconRail({
               <span className="oc-rail-indicator" />
               <button
                 type="button"
-                onClick={() => handleNavigate(item.id)}
+                onClick={() => {
+                  hapticsLight();
+                  handleNavigate(item.id);
+                }}
                 className={`oc-rail-nav-btn ${isActive ? "active" : ""}`}
                 title={itemTitle}
                 aria-label={itemTitle}

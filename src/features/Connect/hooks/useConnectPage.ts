@@ -14,7 +14,6 @@ from "@/src/features/Chat/hooks/useChatQuries";
 
 import { useChatSelection }
 from "@/src/features/Chat/hooks/useChatSelection";
-import { Channel } from "@/src/types/channel";
 
 export function useConnectPage() {
 
@@ -51,125 +50,47 @@ export function useConnectPage() {
             selection.selectedChannel
         );
 
+    const storageKey = user?.id ? `onechat:last-conversation:${user.id}` : null;
+
     useEffect(() => {
+        if (!storageKey || selection.selectedChannel || selection.selectedFriend ||
+            queries.channelsLoading || queries.friendsLoading) return;
 
-        if (
-            selection.selectedChannel ||
-            selection.selectedFriend
-        ) {
-            return;
+        const friends = queries.friendsToShow.filter((friend) => friend.status === "accepted");
+        const saved = localStorage.getItem(storageKey);
+        const channel = queries.channels.find((item) => saved === `channel:${item.id}`) ?? queries.channels[0];
+        const savedFriend = friends.find((friend) => saved === `dm:${friend.id}`);
+        if (savedFriend) {
+            selection.handleSelectFriend(savedFriend);
+        } else if (channel) {
+            selection.handleSelectChannel(channel);
+        } else if (friends[0]) {
+            selection.handleSelectFriend(friends[0]);
         }
-
-        const savedChannelId =
-            localStorage.getItem(
-                "selectedChannelId"
-            );
-
-        const savedView =
-            localStorage.getItem(
-                "activeView"
-            ) as
-            | "dm"
-            | "channel"
-            | null;
-
-        if (savedView) {
-            selection.setActiveView(
-                savedView
-            );
-        }
-
-        if (
-            savedChannelId &&
-            queries.channels.length > 0
-        ) {
-
-            const found =
-                queries.channels.find(
-                    (channel: Channel) =>
-                        channel.id ===
-                        savedChannelId
-                );
-
-            if (found) {
-
-                selection.setSelectedChannel(
-                    found
-                );
-
-                return;
-            }
-        }
-
-        if (
-            queries.channels.length > 0
-        ) {
-
-            selection.setSelectedChannel(
-                queries.channels[0]
-            );
-
-        } else if (
-            queries.friendsToShow
-                .length > 0
-        ) {
-
-            selection.setActiveView(
-                "dm"
-            );
-
-            selection.setSelectedFriend(
-                queries.friendsToShow[0]
-            );
-        }
-
     }, [
+        storageKey,
         queries.channels,
+        queries.channelsLoading,
         queries.friendsToShow,
+        queries.friendsLoading,
         selection,
     ]);
 
     useEffect(() => {
-
-        if (
-            selection.selectedChannel
-        ) {
-
-            localStorage.setItem(
-                "selectedChannelId",
-                selection.selectedChannel.id
-            );
-
-            localStorage.setItem(
-                "activeView",
-                "channel"
-            );
-        }
-
-    }, [selection.selectedChannel]);
-
-    useEffect(() => {
-
-        if (
-            selection.selectedFriend
-        ) {
-
-            localStorage.setItem(
-                "activeView",
-                "dm"
-            );
-        }
-
-    }, [selection.selectedFriend]);
+        if (!storageKey) return;
+        const channel = selection.selectedChannel;
+        const friend = selection.selectedFriend;
+        if (channel) localStorage.setItem(storageKey, `channel:${channel.id}`);
+        else if (friend?.status === "accepted") localStorage.setItem(storageKey, `dm:${friend.id}`);
+    }, [storageKey, selection.selectedChannel, selection.selectedFriend]);
 
     const isEmptyState =
 
-        !queries.channelsLoading &&
+        !queries.channelsLoading && !queries.friendsLoading &&
 
         queries.channels.length === 0 &&
 
-        queries.friendsToShow
-            .length === 0;
+        !queries.friendsToShow.some((friend) => friend.status === "accepted");
 
     return {
 

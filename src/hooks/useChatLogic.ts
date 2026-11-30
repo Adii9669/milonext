@@ -8,7 +8,7 @@ import { Friends } from "@/src/types/friends";
 import { Message, PaginatedMessages } from "@/src/features/Chat/types/messages";
 import { chatApi } from "@/src/lib/api";
 import { uploadChatFile } from "@/src/lib/files/api";
-import { deleteChatMessage } from "@/src/features/Chat/api/messageApi";
+import { deleteChatMessage, type SendMessagePayload } from "@/src/features/Chat/api/messageApi";
 
 const HISTORY_PAGE_SIZE = 50;
 const HISTORY_STALE_TIME = 5 * 60_000;
@@ -22,7 +22,7 @@ interface UseChatLogicProps {
     currentUser?: { id?: string } | null;
     messages: Message[];
     deletedMessageIds?: string[];
-    sendMessage: (msg: any) => void;
+    sendMessage: (msg: SendMessagePayload) => Promise<void>;
     connected: boolean;
     sendDelivered?: (messageId: string) => void;
 }
@@ -42,6 +42,9 @@ export function useChatLogic({
     const [uploading, setUploading] = useState(false);
     const [locallyHiddenIds, setLocallyHiddenIds] = useState<string[]>([]);
     const [deleteError, setDeleteError] = useState("");
+    const [sendError, setSendError] = useState("");
+    const [sending, setSending] = useState(false);
+    const sendingRef = useRef(false);
 
     const containerRef = useRef<HTMLDivElement>(null!);
     const endRef = useRef<HTMLDivElement>(null!);
@@ -51,6 +54,7 @@ export function useChatLogic({
     const activeChatKeyRef = useRef(activeChatKey);
     useEffect(() => {
       activeChatKeyRef.current = activeChatKey;
+      setSendError("");
     }, [activeChatKey]);
     const deliveredSentRef = useRef<Set<string>>(new Set());
     const readMarkerSentRef = useRef<string | null>(null);
@@ -331,24 +335,36 @@ export function useChatLogic({
     /* =========================
        Send Message
     ========================== */
-    const handleSend = () => {
-        if (!input.trim()) return;
-
-        if (channel) {
-            sendMessage({
-                type: "channel",
-                channelId: channel.id,
-                content: input,
-            });
-        } else if (friend) {
-            sendMessage({
-                type: "dm",
-                receiverId: friend.id,
-                content: input,
-            });
+    const sendText = async (content: string): Promise<boolean> => {
+        if (!content.trim() || (!channel && !friend) || sendingRef.current) return false;
+        sendingRef.current = true;
+        setSending(true);
+        setSendError("");
+        const target = activeChatKey;
+        try {
+            await sendMessage(channel
+                ? { type: "channel", channelId: channel.id, content }
+                : { type: "dm", receiverId: friend!.id, content });
+            return true;
+        } catch (error) {
+            if (activeChatKeyRef.current === target) {
+                setSendError(error instanceof Error && !(error instanceof TypeError)
+                    ? error.message
+                    : "Could not confirm the send. Check the conversation before retrying.");
+            }
+            return false;
+        } finally {
+            sendingRef.current = false;
+            setSending(false);
         }
+    };
 
-        setInput("");
+    const handleSend = async () => {
+        const target = activeChatKey;
+        const draft = input;
+        if (await sendText(draft) && activeChatKeyRef.current === target) {
+            setInput((current) => current === draft ? "" : current);
+        }
     };
 
     return {
@@ -358,9 +374,14 @@ export function useChatLogic({
         deleteError,
         removeMessage,
         loadingHistory,
+        historyError: historyQuery.isError,
+        retryHistory: () => { void historyQuery.refetch(); },
         containerRef,
         endRef,
         handleSend,
+        sendText,
+        sendError,
+        sending,
         handleUpload,
         uploading,
     };

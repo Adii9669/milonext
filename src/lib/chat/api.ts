@@ -1,6 +1,11 @@
 import { apiFetch } from "../api/apiClient";
 import { PaginatedMessages } from "@/src/features/Chat/types/messages";
 
+async function fetchHistory(url: string): Promise<PaginatedMessages> {
+    const page: Omit<PaginatedMessages, "messages"> & { messages: PaginatedMessages["messages"] | null } =
+        await apiFetch(url);
+    return { ...page, messages: page.messages ?? [] };
+}
 
 export const getChannelHistory = async (
     channelId: string,
@@ -13,7 +18,7 @@ export const getChannelHistory = async (
         url += `&cursor=${encodeURIComponent(cursor)}`;
     }
 
-    return apiFetch(url);
+    return fetchHistory(url);
 }
 
 export const getDmHistory = async (
@@ -27,7 +32,7 @@ export const getDmHistory = async (
     url += `&cursor=${encodeURIComponent(cursor)}`;
   }
 
-  return apiFetch(url);
+  return fetchHistory(url);
 };
 
 export const markChannelRead = (channelId: string, messageId: string) =>

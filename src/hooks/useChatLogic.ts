@@ -416,7 +416,7 @@ function patchHistory(data: HistoryData, incoming: Message[]): HistoryData {
 
     const pages = data.pages.map((page) => {
         let pageChanged = false;
-        const messages = page.messages.map((existing) => {
+        const messages = (page.messages ?? []).map((existing) => {
             const patch = pending.get(existing.id);
             if (!patch) return existing;
 
@@ -438,7 +438,7 @@ function patchHistory(data: HistoryData, incoming: Message[]): HistoryData {
         const newestPage = pages[0];
         pages[0] = {
             ...newestPage,
-            messages: mergeMessages(newestPage.messages, [...pending.values()]),
+            messages: mergeMessages(newestPage.messages ?? [], [...pending.values()]),
         };
         changed = true;
     }
@@ -450,8 +450,9 @@ function removeMessagesFromHistory(data: HistoryData, removedIds: Set<string>): 
     let changed = false;
 
     const pages = data.pages.map((page) => {
-        const messages = page.messages.filter((message) => !removedIds.has(message.id));
-        if (messages.length === page.messages.length) return page;
+        const existing = page.messages ?? [];
+        const messages = existing.filter((message) => !removedIds.has(message.id));
+        if (messages.length === existing.length) return page;
 
         changed = true;
         return { ...page, messages };

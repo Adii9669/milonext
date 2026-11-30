@@ -23,8 +23,8 @@ interface UseChatLogicProps {
     messages: Message[];
     deletedMessageIds?: string[];
     sendMessage: (msg: any) => void;
+    connected: boolean;
     sendDelivered?: (messageId: string) => void;
-    sendRead?: (messageId: string) => void;
 }
 
 export function useChatLogic({
@@ -34,8 +34,8 @@ export function useChatLogic({
     messages,
     deletedMessageIds = [],
     sendMessage,
+    connected,
     sendDelivered,
-    sendRead,
 }: UseChatLogicProps) {
     const queryClient = useQueryClient();
     const [input, setInput] = useState("");
@@ -53,7 +53,7 @@ export function useChatLogic({
       activeChatKeyRef.current = activeChatKey;
     }, [activeChatKey]);
     const deliveredSentRef = useRef<Set<string>>(new Set());
-    const readSentRef = useRef<Set<string>>(new Set());
+    const readMarkerSentRef = useRef<string | null>(null);
 
     const userId = currentUser?.id;
     const chatType = channel ? "channel" : friend ? "dm" : "none";
@@ -255,32 +255,54 @@ export function useChatLogic({
             }
         }
 
-        if (shouldScroll) {
-            allMessages.forEach((m) => {
-                if (
-                    !m.isMine &&
-                    m.id &&
-                    sendDelivered &&
-                    !deliveredSentRef.current.has(m.id)
-                ) {
-                    sendDelivered(m.id);
-                    deliveredSentRef.current.add(m.id);
-                }
-
-                if (
-                    !m.isMine &&
-                    m.id &&
-                    sendRead &&
-                    !readSentRef.current.has(m.id)
-                ) {
-                    sendRead(m.id);
-                    readSentRef.current.add(m.id);
-                }
-            });
-        }
-
         previousLastMessageIdRef.current = lastMessageId;
     }, [allMessages, loadingHistory, channel?.id, friend?.id]);
+
+    useEffect(() => {
+        if (!connected || !friend?.id || loadingHistory || !sendDelivered) return;
+        const sendReceipt = () => {
+            if (document.visibilityState === "visible" && containerRef.current?.getClientRects().length) return;
+            const next = allMessages.find((message) => !message.isMine && !message.isOptimistic &&
+                message.status !== "read" && message.status !== "delivered" &&
+                !deliveredSentRef.current.has(message.id));
+            if (!next) return;
+            sendDelivered(next.id);
+            deliveredSentRef.current.add(next.id);
+        };
+        // Stay below the server's shared read and delivery receipt rate limit.
+        const timer = window.setInterval(sendReceipt, 125);
+        return () => window.clearInterval(timer);
+    }, [allMessages, connected, friend?.id, loadingHistory, sendDelivered]);
+
+    useEffect(() => {
+        if (!userId || chatType === "none" || loadingHistory) return;
+        const newest = allMessages.findLast((message) => !message.isMine && !message.isOptimistic);
+        const timeline = containerRef.current;
+        if (!newest || !timeline) return;
+        const readKey = `${userId}:${activeChatKey}:${newest.id}`;
+        const saveRead = chatType === "channel" ? chatApi.markChannelRead : chatApi.markDmRead;
+        const markRead = () => {
+            if (document.visibilityState !== "visible" || !timeline.getClientRects().length ||
+                timeline.scrollHeight - timeline.scrollTop - timeline.clientHeight > 24 ||
+                readMarkerSentRef.current === readKey) return;
+            readMarkerSentRef.current = readKey;
+            void saveRead(chatId, newest.id).then(() => {
+                return queryClient.invalidateQueries({ queryKey: ["conversationSummaries", userId] });
+            }).catch(() => {
+                if (readMarkerSentRef.current === readKey) readMarkerSentRef.current = null;
+            });
+        };
+        const frame = requestAnimationFrame(markRead);
+        timeline.addEventListener("scroll", markRead, { passive: true });
+        document.addEventListener("visibilitychange", markRead);
+        window.addEventListener("online", markRead);
+        return () => {
+            cancelAnimationFrame(frame);
+            timeline.removeEventListener("scroll", markRead);
+            document.removeEventListener("visibilitychange", markRead);
+            window.removeEventListener("online", markRead);
+        };
+    }, [activeChatKey, allMessages, chatId, chatType, loadingHistory, queryClient, userId]);
 
     const handleUpload = async (file: File, captionOverride?: string) => {
         if (!channel && !friend) throw new Error("Select a chat before attaching a file.");

@@ -30,5 +30,18 @@ export const getDmHistory = async (
   return apiFetch(url);
 };
 
+export const markChannelRead = (channelId: string, messageId: string) =>
+    apiFetch(`/api/chats/channel/${encodeURIComponent(channelId)}/read`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ messageId }),
+    });
+
+export const markDmRead = (userId: string, messageId: string) =>
+    apiFetch(`/api/chats/dm/${encodeURIComponent(userId)}/read`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ messageId }),
+    });
 
 

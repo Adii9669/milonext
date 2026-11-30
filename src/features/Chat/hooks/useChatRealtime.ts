@@ -5,12 +5,13 @@ import { User } from "@/src/types/user";
 
 
 
-export function useChatRealtime(user: User | null) {
+export function useChatRealtime(user: User | null, onChannelCreated?: (channel: { id: string; name: string; type: string; createdAt: string; creatorId: string; isPrivate?: boolean; memberCount?: number }) => void) {
   const {
     connected,
     messages,
     deletedMessageIds,
     planEvents,
+    inviteEvents,
     sendMessage,
     joinChannel,
     leaveChannel,
@@ -20,13 +21,14 @@ export function useChatRealtime(user: User | null) {
     stopTyping,
     typing,
     getTypingUsers,
-  } = useWebsocket(user) as any;
+  } = useWebsocket(user, onChannelCreated) as any;
 
   return {
     connected,
     messages,
     deletedMessageIds,
     planEvents,
+    inviteEvents,
     sendMessage,
     joinChannel,
     leaveChannel,

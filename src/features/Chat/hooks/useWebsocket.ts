@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import { useQueryClient } from "@tanstack/react-query";
 import { Message } from "@/src/features/Chat/types/messages";
 import { User } from "@/src/types/user";
 
@@ -72,7 +73,31 @@ export type WSAckEvent = {
   };
 };
 
-export type IncomingWS = WSMessageEvent | WSMessageDeletedEvent | WSAckEvent;
+export type WSChannelCreatedEvent = {
+  event: "channel.created";
+  data: {
+    id: string;
+    name: string;
+    type: string;
+    createdAt: string;
+    creatorId: string;
+    isPrivate?: boolean;
+    memberCount?: number;
+  };
+};
+
+export type GroupInviteRealtimeEvent = {
+  event: "group_invites.changed" | "invite.created" | "invite.updated" | "group.member_added" | "channel.member_added";
+  data: {
+    inviteId?: string;
+    channelId?: string;
+    groupId?: string;
+    userId?: string;
+    status?: string;
+  };
+};
+
+export type IncomingWS = WSMessageEvent | WSMessageDeletedEvent | WSAckEvent | WSChannelCreatedEvent | GroupInviteRealtimeEvent;
 
 /* =========================
    Status Guard (FIX)
@@ -89,13 +114,15 @@ function isValidStatus(s: any): s is MessageStatus {
    Hook
 ========================= */
 
-export function useWebsocket(user: User | null) {
+export function useWebsocket(user: User | null, onChannelCreated?: (channel: WSChannelCreatedEvent["data"]) => void) {
+  const queryClient = useQueryClient();
   const wsRef = useRef<WebSocket | null>(null);
   const outgoingQueue = useRef<OutgoingWSMessage[]>([]);
   const [connected, setConnected] = useState(false);
   const [messages, setMessages] = useState<Message[]>([]);
   const [deletedMessageIds, setDeletedMessageIds] = useState<string[]>([]);
   const [planEvents, setPlanEvents] = useState<PlanRealtimeEvent[]>([]);
+  const [inviteEvents, setInviteEvents] = useState<GroupInviteRealtimeEvent[]>([]);
   const [typing, setTyping] = useState<Record<string, string[]>>({});
 
   const reconnectRef = useRef<number | null>(null);
@@ -166,6 +193,27 @@ export function useWebsocket(user: User | null) {
             const deletedId = String(raw.data.messageId);
             setDeletedMessageIds((previous) => previous.includes(deletedId) ? previous : [...previous, deletedId]);
             setMessages((previous) => previous.filter((message) => message.id !== deletedId));
+            return;
+          }
+
+          if (
+            raw.event === "group_invites.changed" ||
+            raw.event === "invite.created" ||
+            raw.event === "invite.updated" ||
+            raw.event === "group.member_added" ||
+            raw.event === "channel.member_added"
+          ) {
+            setInviteEvents((previous) =>
+              [...previous, raw as GroupInviteRealtimeEvent].slice(-100)
+            );
+            return;
+          }
+
+          /* =========================
+             CHANNEL CREATED EVENT
+          ========================== */
+          if (raw.event === "channel.created" && raw.data && onChannelCreated) {
+            onChannelCreated(raw.data as WSChannelCreatedEvent["data"]);
             return;
           }
 
@@ -250,6 +298,9 @@ export function useWebsocket(user: User | null) {
               setMessages((prev) =>
                 prev.map((m) => (m.id === id ? { ...m, status } : m)),
               );
+              if (status === "read") {
+                void queryClient.invalidateQueries({ queryKey: ["conversationSummaries", user.id] });
+              }
             }
 
             return;
@@ -363,6 +414,7 @@ export function useWebsocket(user: User | null) {
     connected,
     messages,
     planEvents,
+    inviteEvents,
     sendMessage,
     joinChannel,
     leaveChannel,

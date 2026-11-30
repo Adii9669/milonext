@@ -12,8 +12,7 @@ export interface PlanStepItem {
 export const PLAN_STEPS: PlanStepItem[] = [
   { id: 1, label: "Details", description: "Title & category" },
   { id: 2, label: "Time & Place", description: "Date, time, location" },
-  { id: 3, label: "Participants", description: "Who can attend" },
-  { id: 4, label: "Review", description: "Final confirmation" },
+  { id: 3, label: "Review", description: "Final confirmation" },
 ];
 
 interface PlanStepNavigationProps {
@@ -30,7 +29,7 @@ export function PlanStepNavigation({
   return (
     <nav
       aria-label="Plan creation steps"
-      className="w-full md:w-[220px] shrink-0 border-b md:border-b-0 md:border-r border-[#25252b] bg-[#101012] p-4 sm:p-5 flex flex-row md:flex-col gap-2 md:gap-3 overflow-x-auto md:overflow-y-auto scrollbar-none"
+      className="w-full md:w-[220px] shrink-0 border-b md:border-b-0 md:border-r border-[#2E2E36] bg-[#16161C] p-4 sm:p-5 flex flex-row md:flex-col gap-2 md:gap-3 overflow-x-auto md:overflow-y-auto scrollbar-none"
     >
       <div className="hidden md:block mb-2">
         <span className="text-[11px] font-bold uppercase tracking-wider text-[#71717a]">

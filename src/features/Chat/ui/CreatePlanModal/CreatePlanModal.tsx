@@ -5,7 +5,6 @@ import { X, AlertTriangle } from "lucide-react";
 import { PlanStepNavigation } from "./PlanStepNavigation";
 import { PlanDetailsStep } from "./PlanDetailsStep";
 import { PlanTimePlaceStep } from "./PlanTimePlaceStep";
-import { PlanParticipantsStep } from "./PlanParticipantsStep";
 import { PlanReviewStep } from "./PlanReviewStep";
 import { PlanModalFooter } from "./PlanModalFooter";
 import { CreatePlanInput, Plan } from "@/src/features/Chat/types/plans";
@@ -15,6 +14,7 @@ interface CreatePlanModalProps {
   onClose: () => void;
   onCreatePlan?: (data: CreatePlanInput) => Promise<Plan | null | void>;
   conversationName?: string;
+  isChannel?: boolean;
 }
 
 export function CreatePlanModal({
@@ -22,8 +22,9 @@ export function CreatePlanModal({
   onClose,
   onCreatePlan,
   conversationName,
+  isChannel = false,
 }: CreatePlanModalProps) {
-  // Navigation State (1: Details, 2: Time & Place, 3: Participants, 4: Review)
+  // Navigation State (1: Details, 2: Time & Place, 3: Review)
   const [currentStep, setCurrentStep] = useState<number>(1);
   const [completedSteps, setCompletedSteps] = useState<number[]>([]);
 
@@ -44,11 +45,7 @@ export function CreatePlanModal({
   const [endTimeError, setEndTimeError] = useState<string | null>(null);
   const [isStep2Completed, setIsStep2Completed] = useState(false);
 
-  // Step 3 Form State (Participants)
-  const [selectedParticipantIds, setSelectedParticipantIds] = useState<string[]>([]);
-  const [isStep3Completed, setIsStep3Completed] = useState(false);
-
-  // Step 4 Form State (Review & Submission)
+  // Step 3 Form State (Review & Submission)
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
 
@@ -58,7 +55,7 @@ export function CreatePlanModal({
   // Focus reference
   const modalRef = useRef<HTMLDivElement>(null);
 
-  // Has the user entered any data across Step 1, Step 2, or Step 3?
+  // Has the user entered any data across Step 1 or Step 2?
   const hasUnsavedChanges = Boolean(
     title.trim() ||
     description.trim() ||
@@ -66,8 +63,7 @@ export function CreatePlanModal({
     date ||
     startTime ||
     endTime ||
-    location.trim() ||
-    selectedParticipantIds.length > 0
+    location.trim()
   );
 
   // Reset form state cleanly
@@ -88,9 +84,6 @@ export function CreatePlanModal({
     setStartTimeError(null);
     setEndTimeError(null);
     setIsStep2Completed(false);
-
-    setSelectedParticipantIds([]);
-    setIsStep3Completed(false);
 
     setIsSubmitting(false);
     setSubmitError(null);
@@ -200,14 +193,7 @@ export function CreatePlanModal({
     setCurrentStep(3);
   };
 
-  // Step 3 Validation & Next
-  const handleNextStep3 = () => {
-    setCompletedSteps((prev) => Array.from(new Set([...prev, 1, 2, 3])));
-    setIsStep3Completed(true);
-    setCurrentStep(4);
-  };
-
-  // Step 4: Final Plan Creation
+  // Step 3: Final Plan Creation
   const handleCreatePlanSubmit = async () => {
     if (!title.trim() || !date || !startTime) {
       setSubmitError("Please ensure title, date, and start time are provided.");
@@ -260,8 +246,6 @@ export function CreatePlanModal({
     } else if (currentStep === 2) {
       handleNextStep2();
     } else if (currentStep === 3) {
-      handleNextStep3();
-    } else if (currentStep === 4) {
       handleCreatePlanSubmit();
     }
   };
@@ -274,10 +258,8 @@ export function CreatePlanModal({
       setEndTimeError(null);
       setCurrentStep(1);
     } else if (currentStep === 3) {
-      setCurrentStep(2);
-    } else if (currentStep === 4) {
       setSubmitError(null);
-      setCurrentStep(3);
+      setCurrentStep(2);
     }
   };
 
@@ -347,7 +329,7 @@ export function CreatePlanModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center p-4 sm:p-6 bg-black/75 backdrop-blur-xs animate-in fade-in-50 duration-200"
+      className="fixed inset-0 z-50 flex items-center justify-center p-4 sm:p-6 bg-black/55 backdrop-blur-[2px] animate-in fade-in-50 duration-200"
       role="dialog"
       aria-modal="true"
       aria-labelledby="create-plan-modal-title"
@@ -363,10 +345,10 @@ export function CreatePlanModal({
       <div
         ref={modalRef}
         tabIndex={-1}
-        className="relative w-full max-w-[780px] h-[640px] max-h-[92vh] rounded-2xl bg-[#101012] border border-[#25252b] shadow-2xl flex flex-col overflow-hidden outline-none animate-in zoom-in-95 duration-200"
+        className="relative w-full max-w-[780px] h-[640px] max-h-[92vh] rounded-2xl bg-[#1A1A22] border border-[#2E2E3A] shadow-2xl flex flex-col overflow-hidden outline-none animate-in zoom-in-95 duration-200"
       >
         {/* Header */}
-        <div className="flex items-center justify-between px-6 py-4 border-b border-[#25252b] bg-[#101012] shrink-0">
+        <div className="flex items-center justify-between px-6 py-4 border-b border-[#2E2E36] bg-[#202028] shrink-0">
           <div className="flex items-center gap-2">
             <h2
               id="create-plan-modal-title"
@@ -379,7 +361,7 @@ export function CreatePlanModal({
           <button
             type="button"
             onClick={handleRequestClose}
-            className="p-1.5 rounded-lg text-[#71717a] hover:text-[#f4f4f5] hover:bg-[#17171b] transition-colors focus:outline-none focus:ring-1 focus:ring-[#6E53CC] cursor-pointer"
+            className="p-1.5 rounded-lg text-[#a1a1aa] hover:text-[#f4f4f5] hover:bg-[#2A2A34] transition-colors focus:outline-none focus:ring-1 focus:ring-[#6E53CC] cursor-pointer"
             aria-label="Close modal"
           >
             <X size={18} />
@@ -387,7 +369,7 @@ export function CreatePlanModal({
         </div>
 
         {/* Main Content (Step Nav on Left + Form Content on Right) */}
-        <div className="flex-1 flex flex-col md:flex-row min-h-0 overflow-hidden">
+        <div className="flex-1 flex flex-col md:flex-row min-h-0 overflow-hidden bg-[#1A1A22]">
           {/* Step 1 to 4 Navigation */}
           <PlanStepNavigation
             currentStep={currentStep}
@@ -395,7 +377,7 @@ export function CreatePlanModal({
             onSelectStep={(step) => {
               if (
                 step >= 1 &&
-                step <= 4 &&
+                step <= 3 &&
                 (completedSteps.includes(step) || step <= currentStep)
               ) {
                 setSubmitError(null);
@@ -431,12 +413,6 @@ export function CreatePlanModal({
               onLocationChange={setLocation}
               isStep2Completed={isStep2Completed}
             />
-          ) : currentStep === 3 ? (
-            <PlanParticipantsStep
-              selectedParticipantIds={selectedParticipantIds}
-              onSelectParticipantIds={setSelectedParticipantIds}
-              isStep3Completed={isStep3Completed}
-            />
           ) : (
             <PlanReviewStep
               title={title}
@@ -446,8 +422,8 @@ export function CreatePlanModal({
               startTime={startTime}
               endTime={endTime}
               location={location}
-              selectedParticipantIds={selectedParticipantIds}
               conversationName={conversationName}
+              isChannel={isChannel}
               onEdit={handleEditStep}
               submitError={submitError}
             />
@@ -467,21 +443,21 @@ export function CreatePlanModal({
         {/* Unsaved Changes Discard Confirmation Dialog */}
         {showDiscardConfirm && (
           <div
-            className="absolute inset-0 z-50 flex items-center justify-center p-6 bg-black/80 backdrop-blur-xs animate-in fade-in-50 duration-150"
+            className="absolute inset-0 z-50 flex items-center justify-center p-6 bg-black/50 animate-in fade-in-50 duration-150"
             role="alertdialog"
             aria-labelledby="discard-title"
             aria-describedby="discard-desc"
           >
-            <div className="w-full max-w-sm rounded-xl bg-[#17171b] border border-[#25252b] p-5 shadow-2xl space-y-4">
+            <div className="w-full max-w-sm rounded-xl bg-[#25252E] border border-[#3A3A48] p-5 shadow-2xl space-y-4">
               <div className="flex items-center gap-3">
-                <div className="w-9 h-9 rounded-lg bg-amber-500/10 text-amber-400 flex items-center justify-center shrink-0 border border-amber-500/20">
+                <div className="w-9 h-9 rounded-lg bg-amber-500/15 text-amber-400 flex items-center justify-center shrink-0 border border-amber-500/30">
                   <AlertTriangle size={18} />
                 </div>
                 <div>
                   <h3 id="discard-title" className="text-sm font-semibold text-[#f4f4f5]">
                     Discard plan?
                   </h3>
-                  <p id="discard-desc" className="text-xs text-[#a1a1aa] mt-0.5">
+                  <p id="discard-desc" className="text-xs text-[#b4b6c2] mt-0.5">
                     You have unsaved details. Closing now will discard your progress.
                   </p>
                 </div>
@@ -491,7 +467,7 @@ export function CreatePlanModal({
                 <button
                   type="button"
                   onClick={handleCancelDiscard}
-                  className="px-3.5 py-1.5 rounded-lg bg-[#202026] hover:bg-[#282830] text-[#f4f4f5] text-xs font-semibold border border-[#25252b] transition-colors cursor-pointer"
+                  className="px-3.5 py-1.5 rounded-lg bg-[#2E2E38] hover:bg-[#383844] text-[#f4f4f5] text-xs font-semibold border border-[#3E3E4C] transition-colors cursor-pointer"
                 >
                   Keep editing
                 </button>

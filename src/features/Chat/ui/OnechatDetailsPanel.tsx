@@ -1,9 +1,10 @@
 "use client";
 
-import React, { useState, useMemo, useEffect } from "react";
+import React, { useState, useMemo, useEffect, useRef } from "react";
 import { motion, AnimatePresence } from "framer-motion";
 import {
   ChevronLeft,
+  ChevronDown,
   Video,
   Phone,
   MoreVertical,
@@ -21,9 +22,15 @@ import {
   Radio,
   Play,
   Pause,
+  Users,
+  Search,
+  Loader2,
+  Shield,
 } from "lucide-react";
 import { isJamEnabled } from "@/src/features/Jam/utils/featureFlag";
-import { Channel } from "@/src/types/channel";
+import { isGroupInvitesEnabled } from "@/src/features/Channels/utils/featureFlag";
+import { AddChannelMembersModal } from "@/src/features/Connect/Components/AddChannelMembersModal";
+import { Channel, type ChannelInvite } from "@/src/types/channel";
 import { Friends } from "@/src/types/friends";
 import { Plan } from "@/src/features/Chat/types/plans";
 import { Message } from "@/src/features/Chat/types/messages";
@@ -33,8 +40,15 @@ import { PlanDetailsDialog } from "./PlanDetailsDialog";
 import { PlanDeleteDialog } from "./PlanDeleteDialog";
 import { useJamStore } from "@/src/features/Jam/store/useJamStore";
 import { EqualizerBars } from "@/src/features/Jam/ui/EqualizerBars";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@/src/shared/components/ui/dropdown-menu";
 
-export type RightPanelTab = "about" | "plans" | "files" | "links" | "media";
+export type RightPanelTab = "about" | "members" | "plans" | "files" | "links" | "media";
 
 interface Member {
   id?: string;
@@ -59,6 +73,7 @@ interface OnechatDetailsPanelProps {
   onPlanChanged?: (plan: Plan) => void;
   onPlanDeleted?: (planId: string) => void;
   refreshToken?: number;
+  requestedTab?: { tab: RightPanelTab; nonce: number };
 }
 
 export function OnechatDetailsPanel({
@@ -74,12 +89,35 @@ export function OnechatDetailsPanel({
   onPlanChanged,
   onPlanDeleted,
   refreshToken = 0,
+  requestedTab,
 }: OnechatDetailsPanelProps) {
   const [activeTab, setActiveTab] = useState<RightPanelTab>("about");
   const [usernameSearch, setUsernameSearch] = useState("");
   const [selectedPlanForModal, setSelectedPlanForModal] = useState<Plan | null>(null);
   const [planToDelete, setPlanToDelete] = useState<Plan | null>(null);
+  const [addMembersModalOpen, setAddMembersModalOpen] = useState(false);
   const [isMobile, setIsMobile] = useState(false);
+  const groupInvitesEnabled = isGroupInvitesEnabled();
+  const addMemberInputRef = useRef<HTMLInputElement>(null);
+
+  const handleFocusAddMember = () => {
+    setActiveTab("members");
+    setTimeout(() => {
+      addMemberInputRef.current?.focus();
+    }, 60);
+  };
+
+  useEffect(() => {
+    if (requestedTab?.tab) {
+      setActiveTab(requestedTab.tab);
+    }
+  }, [requestedTab]);
+
+  useEffect(() => {
+    if (!channel && activeTab === "members") {
+      setActiveTab("about");
+    }
+  }, [channel, activeTab]);
 
   useEffect(() => {
     const updateSize = () => setIsMobile(window.innerWidth < 768);
@@ -127,6 +165,31 @@ export function OnechatDetailsPanel({
       queryClient.invalidateQueries({ queryKey: ["channelMembers", channel?.id] });
     },
   });
+
+  const channelInvitesQuery = useQuery<ChannelInvite[]>({
+    queryKey: ["channelInvites", channel?.id],
+    queryFn: async () => {
+      try {
+        const res = await channelApi.getChannelInvites(channel!.id);
+        return Array.isArray(res) ? res : res?.invites ?? [];
+      } catch {
+        return [];
+      }
+    },
+    enabled: Boolean(groupInvitesEnabled && channel?.id && canManageMembers && isOpen),
+    staleTime: 15_000,
+  });
+
+  const cancelInviteMutation = useMutation({
+    mutationFn: (inviteId: string) => channelApi.cancelChannelInvite(inviteId),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["channelInvites", channel?.id] });
+    },
+  });
+
+  const pendingChannelInvites = (channelInvitesQuery.data ?? []).filter(
+    (inv) => inv.status === "pending"
+  );
 
   const removeFriendMutation = useMutation({
     mutationFn: (friendID: string) => friendApi.removeFriend(friendID),
@@ -182,6 +245,7 @@ export function OnechatDetailsPanel({
 
   const tabs: Array<{ id: RightPanelTab; label: string }> = [
     { id: "about", label: "About" },
+    ...(channel ? [{ id: "members" as RightPanelTab, label: "Members" }] : []),
     { id: "plans", label: "Plans" },
     { id: "files", label: "Files" },
     { id: "links", label: "Links" },
@@ -213,32 +277,69 @@ export function OnechatDetailsPanel({
             </button>
 
             <div className="flex items-center gap-1">
-              <button
-                type="button"
-                className="oc-btn-icon"
-                title="Video call"
-                aria-label="Video call"
-                onClick={() => alert("Video calls are scheduled for the next release.")}
-              >
-                <Video size={16} />
-              </button>
-              <button
-                type="button"
-                className="oc-btn-icon"
-                title="Voice call"
-                aria-label="Voice call"
-                onClick={() => alert("Voice calls are scheduled for the next release.")}
-              >
-                <Phone size={16} />
-              </button>
-              <button
-                type="button"
-                className="oc-btn-icon"
-                title="More options"
-                aria-label="More options"
-              >
-                <MoreVertical size={16} />
-              </button>
+              {channel && canManageMembers && (
+                <button
+                  type="button"
+                  onClick={handleFocusAddMember}
+                  className="oc-btn-icon"
+                  title="Add member"
+                  aria-label="Add member"
+                >
+                  <UserPlus size={16} />
+                </button>
+              )}
+
+              <DropdownMenu>
+                <DropdownMenuTrigger asChild>
+                  <button
+                    type="button"
+                    className="oc-btn-icon"
+                    title="Channel & call options"
+                    aria-label="Channel and call options"
+                  >
+                    <ChevronDown size={16} />
+                  </button>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent
+                  align="end"
+                  className="w-48 bg-[#17171b] text-[#f4f4f5] border-[#25252b] shadow-2xl rounded-xl p-1.5 z-50"
+                >
+                  {channel && (
+                    <>
+                      <DropdownMenuItem
+                        className="text-xs text-[#f4f4f5] focus:bg-[#202026] focus:text-white cursor-pointer rounded-lg px-2.5 py-2 flex items-center gap-2"
+                        onClick={() => setActiveTab("members")}
+                      >
+                        <Users size={14} className="text-[#A78BFA]" />
+                        <span>View Members ({members.length})</span>
+                      </DropdownMenuItem>
+                      {canManageMembers && (
+                        <DropdownMenuItem
+                          className="text-xs text-[#f4f4f5] focus:bg-[#202026] focus:text-white cursor-pointer rounded-lg px-2.5 py-2 flex items-center gap-2"
+                          onClick={handleFocusAddMember}
+                        >
+                          <UserPlus size={14} className="text-[#A78BFA]" />
+                          <span>Add Member</span>
+                        </DropdownMenuItem>
+                      )}
+                    </>
+                  )}
+                  {friend && (
+                    <DropdownMenuItem
+                      className="text-xs text-red-400 focus:bg-red-500/10 focus:text-red-300 cursor-pointer rounded-lg px-2.5 py-2 flex items-center gap-2"
+                      onClick={() => {
+                        if (window.confirm(`Remove ${friend.name} from friends?`)) {
+                          removeFriendMutation.mutate(friend.id);
+                        }
+                      }}
+                    >
+                      <Trash2 size={14} />
+                      <span>Remove Friend</span>
+                    </DropdownMenuItem>
+                  )}
+                </DropdownMenuContent>
+              </DropdownMenu>
+
               <button
                 type="button"
                 onClick={onClose}
@@ -330,12 +431,18 @@ export function OnechatDetailsPanel({
                       <span className="text-[#71717a] block text-[11px]">Links</span>
                       <span className="text-sm font-semibold text-[#f4f4f5]">{sharedLinks.length}</span>
                     </div>
-                    <div className="p-2.5 rounded-lg bg-[#17171b] border border-[#25252b]">
+                    <button
+                      type="button"
+                      onClick={() => channel && setActiveTab("members")}
+                      className={`p-2.5 rounded-lg bg-[#17171b] border border-[#25252b] text-left transition-colors ${
+                        channel ? "hover:border-[#6E53CC]/50 cursor-pointer" : "cursor-default"
+                      }`}
+                    >
                       <span className="text-[#71717a] block text-[11px]">{channel ? "Members" : "Status"}</span>
                       <span className="text-sm font-semibold text-[#f4f4f5] truncate">
                         {channel ? members.length || 1 : friend?.status === "accepted" ? "Active" : friend?.status || "Connected"}
                       </span>
-                    </div>
+                    </button>
                   </div>
                 </div>
 
@@ -543,6 +650,173 @@ export function OnechatDetailsPanel({
                     ))
                   )}
                 </div>
+              </div>
+            )}
+
+            {/* TAB: MEMBERS */}
+            {activeTab === "members" && channel && (
+              <div className="space-y-4">
+                <div className="oc-card-section-title">
+                  <span className="flex items-center gap-1.5">
+                    <Users size={13} className="text-[#A78BFA]" />
+                    <span>Channel Members ({members.length})</span>
+                  </span>
+                  {canManageMembers && (
+                    <button
+                      type="button"
+                      onClick={() => setAddMembersModalOpen(true)}
+                      className="oc-card-section-link inline-flex items-center gap-1"
+                    >
+                      <UserPlus size={12} />
+                      <span>Add members</span>
+                    </button>
+                  )}
+                </div>
+
+                {/* Add Member Search (Owners & Admins) */}
+                {canManageMembers && (
+                  <div className="space-y-2">
+                    <div className="flex items-center gap-2 rounded-lg bg-[#17171b] border border-[#25252b] px-2.5 py-1.5 focus-within:border-[#6E53CC]">
+                      <Search size={13} className="text-[#71717a] shrink-0" />
+                      <input
+                        ref={addMemberInputRef}
+                        type="text"
+                        value={usernameSearch}
+                        onChange={(e) => setUsernameSearch(e.target.value)}
+                        placeholder="Add member by username..."
+                        className="w-full bg-transparent text-xs text-[#f4f4f5] placeholder:text-[#71717a] outline-none"
+                      />
+                      {searchQuery.isFetching && (
+                        <Loader2 size={12} className="animate-spin text-[#A78BFA] shrink-0" />
+                      )}
+                    </div>
+
+                    {usernameSearch.trim().length >= 2 && addableUsers.length > 0 && (
+                      <div className="rounded-lg border border-[#25252b] bg-[#17171b] divide-y divide-[#25252b]">
+                        {addableUsers.map((u) => (
+                          <div
+                            key={u.id}
+                            className="flex items-center justify-between px-2.5 py-2 text-xs"
+                          >
+                            <span className="text-[#f4f4f5] font-medium truncate">
+                              @{u.username}
+                            </span>
+                            <button
+                              type="button"
+                              disabled={addMemberMutation.isPending}
+                              onClick={() => addMemberMutation.mutate(u.id)}
+                              className="inline-flex items-center gap-1 px-2 py-1 rounded bg-[#6E53CC] hover:bg-[#7E64E0] text-white text-[11px] font-semibold cursor-pointer disabled:opacity-50"
+                            >
+                              <UserPlus size={11} />
+                              <span>Add</span>
+                            </button>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {/* Members List */}
+                {members.length === 0 ? (
+                  <p className="text-xs text-[#71717a] py-4 text-center">
+                    No members found in this channel.
+                  </p>
+                ) : (
+                  <div className="space-y-2">
+                    {members.map((m, idx) => {
+                      const memberId = m.userID || m.id || m.user?.id || "";
+                      const memberName =
+                        m.name || m.user?.name || m.username || m.user?.username || "Member";
+                      const memberHandle = m.username || m.user?.username;
+                      const memberRole = m.role || "member";
+                      const isSelf = Boolean(currentUserID && memberId === currentUserID);
+                      const canRemove =
+                        canManageMembers && !isSelf && memberRole !== "owner" && Boolean(memberId);
+
+                      return (
+                        <div
+                          key={memberId || idx}
+                          className="flex items-center justify-between gap-2.5 p-2.5 rounded-xl bg-[#17171b] border border-[#25252b]"
+                        >
+                          <div className="flex items-center gap-2.5 min-w-0">
+                            <div className="w-8 h-8 rounded-full bg-[#242036] border border-[#6E53CC]/30 text-[#C4B5FD] flex items-center justify-center text-xs font-bold shrink-0">
+                              {memberName.slice(0, 2).toUpperCase()}
+                            </div>
+                            <div className="min-w-0">
+                              <div className="flex items-center gap-1.5">
+                                <span className="text-xs font-semibold text-[#f4f4f5] truncate">
+                                  {memberName}
+                                  {isSelf ? " (you)" : ""}
+                                </span>
+                                {memberRole !== "member" && (
+                                  <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded text-[9px] font-bold uppercase bg-[#6E53CC]/20 text-[#A78BFA] border border-[#6E53CC]/30 shrink-0">
+                                    <Shield size={9} />
+                                    {memberRole}
+                                  </span>
+                                )}
+                              </div>
+                              {memberHandle && (
+                                <p className="text-[11px] text-[#71717a] truncate">
+                                  @{memberHandle}
+                                </p>
+                              )}
+                            </div>
+                          </div>
+
+                          {canRemove && (
+                            <button
+                              type="button"
+                              disabled={removeMemberMutation.isPending}
+                              onClick={() => removeMemberMutation.mutate(memberId)}
+                              title="Remove member"
+                              aria-label={`Remove ${memberName}`}
+                              className="p-1.5 rounded-md text-[#71717a] hover:bg-red-500/10 hover:text-red-400 transition-colors cursor-pointer shrink-0"
+                            >
+                              <Trash2 size={13} />
+                            </button>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+
+                {/* Pending Invites (Owners & Admins, feature-flagged) */}
+                {groupInvitesEnabled && canManageMembers && pendingChannelInvites.length > 0 && (
+                  <div className="space-y-2 pt-2 border-t border-[#25252b]">
+                    <div className="oc-card-section-title">
+                      <span>Pending Invites ({pendingChannelInvites.length})</span>
+                    </div>
+                    <div className="space-y-1.5">
+                      {pendingChannelInvites.map((invite) => (
+                        <div
+                          key={invite.id}
+                          className="flex items-center justify-between gap-2 p-2.5 rounded-xl bg-[#17171b] border border-[#25252b]"
+                        >
+                          <div className="min-w-0">
+                            <p className="text-xs font-semibold text-[#f4f4f5] truncate">
+                              {invite.inviteeName || invite.inviteePublicId || "Invited user"}
+                            </p>
+                            {invite.inviteePublicId && (
+                              <p className="text-[10px] font-mono text-[#71717a] truncate">
+                                {invite.inviteePublicId}
+                              </p>
+                            )}
+                          </div>
+                          <button
+                            type="button"
+                            disabled={cancelInviteMutation.isPending}
+                            onClick={() => cancelInviteMutation.mutate(invite.id)}
+                            className="px-2.5 py-1 rounded-md bg-[#24242E] hover:bg-red-500/15 text-[#a1a1aa] hover:text-red-300 border border-[#323240] text-[11px] font-semibold transition-colors cursor-pointer disabled:opacity-50 shrink-0"
+                          >
+                            Cancel
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
               </div>
             )}
 
@@ -754,6 +1028,15 @@ export function OnechatDetailsPanel({
                 onPlanDeleted?.(planId);
                 setPlanToDelete(null);
               }}
+            />
+          )}
+          {channel && (
+            <AddChannelMembersModal
+              open={addMembersModalOpen}
+              onOpenChange={setAddMembersModalOpen}
+              channelId={channel.id}
+              channelName={channel.name}
+              existingMemberIds={new Set(Array.from(memberIDs).filter(Boolean) as string[])}
             />
           )}
         </motion.aside>

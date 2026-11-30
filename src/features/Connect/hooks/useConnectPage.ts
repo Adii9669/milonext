@@ -1,7 +1,7 @@
 "use client";
 
-import { useEffect }
-from "react";
+import { useEffect } from "react";
+import { useQueryClient } from "@tanstack/react-query";
 
 import { useAuth }
 from "@/src/features/auth/hooks/useAuth";
@@ -23,8 +23,16 @@ export function useConnectPage() {
         loading: authLoading,
     } = useAuth();
 
+    const queryClient = useQueryClient();
+
+    // When another user creates a channel/group, refresh the channels list
+    // so the new conversation appears instantly without a page reload.
+    const onChannelCreated = () => {
+        queryClient.invalidateQueries({ queryKey: ["channels"] });
+    };
+
     const realtime =
-        useChatRealtime(user);
+        useChatRealtime(user, onChannelCreated);
 
     const selection =
         useChatSelection({

@@ -408,6 +408,41 @@ Finite provider tracks (Audius/Jamendo) play as a queue; live radio remains a si
 
 > **Maintenance rule:** every agent must append a dated entry here after finishing work — what changed, what was verified, and the next step. Keep the newest entry at the top. This is how the next agent picks up without re-discovery.
 
+### 2026-11-27 — Time picker fixes + native mobile feel (haptics, back button)
+
+**Changed (uncommitted)**
+- **Time wheel scroll — one notch = one number**: `PlanTimePicker.stepBy` now uses native `wheel.scrollBy()` instead of a JS `requestAnimationFrame` animation. Each physical wheel click scrolls exactly 1 row; CSS `scroll-snap-type: y_mandatory` snaps to each item; `handleScroll` commits the value on every native scroll tick. No more skipping/jumping 5–6 numbers on fast wheel spins — the scroll feels like a native iOS/Android time picker.
+- **AM/PM boundary fixed**: `PeriodWheel.switchPeriod` now respects boundaries — scrolling up from AM does nothing (nothing above), scrolling down from PM does nothing (nothing below). Previously scrolling up from AM incorrectly flipped to PM.
+- **Default time**: When no time is set, picker opens on 12:00 PM (unchanged behavior, now correct with AM/PM fix).
+- **Native mobile feel**: Added `@capacitor/haptics` and `@capacitor/keyboard`. Haptic feedback on bottom nav taps, conversation row selection, create channel button, and sidebar nav. Android hardware back button navigates within app (closes panels → exits app). Keyboard configured with `resize: 'body'`.
+- **capacitor.config.ts**: Added `Keyboard` and `Haptics` plugin config.
+
+**Verified**
+- `pnpm exec tsc --noEmit` — clean.
+- `pnpm lint` — 0 errors, warnings only (pre-existing).
+- `pnpm build` — production build succeeds.
+
+**Next step**
+- Test on physical device / Capacitor Android to confirm haptics, safe-area insets, MiniPlayer placement, and time picker scroll.
+- Backend OTP restoration (Resend + verified domain) remains pending user domain confirmation.
+
+### 2026-11-25 — Mobile layout fixes + real-time channel creation
+
+**Changed (uncommitted)**
+- **Bottom nav always visible on mobile**: Removed the `mobileChatOpen` conditional that hid the bottom bar on the Plans page and other full-screen views. Added `env(safe-area-inset-bottom)` via inline style so the bar clears the home indicator on iOS/Android. Center panel gets `paddingBottom` only when `mobileChatOpen` is true.
+- **MiniPlayer stacked above bottom nav**: Changed `MiniPlayer` from `bottom-4 right-4` to `bottom-[calc(64px+env(safe-area-inset-bottom))]` with safe-area left/right offsets, so it floats above the bottom tab bar instead of behind it. Added `viewport: { viewportFit: "cover" }` to `next.config.ts` so iOS safe-area insets work.
+- **Global safe-area CSS tokens**: Added `--safe-top/right/bottom/left` to `src/styles/themes/base.css` using `env(safe-area-inset-*)` with Capacitor CSS variable fallback.
+- **Real-time channel creation**: Added `channel.created` websocket event handling in `useWebsocket.ts` with `onChannelCreated` callback. `useConnectPage` passes a callback that invalidates the `["channels"]` query, so new groups/channels appear instantly without refresh. `useChatRealtime` passes the callback through to `useWebsocket`.
+
+**Verified**
+- `pnpm exec tsc --noEmit` — clean.
+- `pnpm lint` — 0 errors, 82 pre-existing warnings.
+- `pnpm build` — production build succeeds.
+
+**Next step**
+- Test on physical device / Capacitor Android to confirm safe-area insets and MiniPlayer placement.
+- Backend OTP restoration (Resend + verified domain) remains pending user domain confirmation.
+
 ### 2026-11-24 — Email verification temporarily disabled in the frontend
 
 **Changed (uncommitted)**

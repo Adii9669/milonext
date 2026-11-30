@@ -1,6 +1,5 @@
 # Onechat — Real-Time Chat, Audio Jam & Cross-Platform Experience
 
-[![Android APK Release](https://img.shields.io/badge/Android-APK%20Release-brightgreen?logo=android)](https://github.com/Adii9669/milonext/releases)
 [![Next.js 16](https://img.shields.io/badge/Next.js-16%20(App%20Router)-black?logo=next.js)](https://nextjs.org/)
 [![Capacitor 8](https://img.shields.io/badge/Capacitor-8.0-blue?logo=capacitor)](https://capacitorjs.com/)
 [![Tailwind CSS](https://img.shields.io/badge/Tailwind-CSS%20v4-38bdf8?logo=tailwindcss)](https://tailwindcss.com/)
@@ -23,7 +22,7 @@
 
 ### 3. Cross-Platform Responsive Design
 - **Desktop (`/connect`)**: Sleek 3-pane layout (`Sidebar` $\rightarrow$ `Chat Canvas` $\rightarrow$ `Details Panel`) styled in custom Iris Purple (`#6E53CC` / `#A78BFA`) and deep obsidian tones.
-- **Mobile Web & Android APK**: Mobile-first full-screen views with top-left stack navigation, drawer sidebars, and native gesture handling.
+- **Mobile Web**: Mobile-first full-screen views with top-left stack navigation, drawer sidebars, and touch gestures.
 - **Creative Showcase (`/home`)**: An award-winning editorial showcase featuring Lenis smooth scrolling, GSAP micro-interactions, and creative engineering highlights.
 
 ### 4. Robust Authentication
@@ -81,54 +80,6 @@ NEXT_PUBLIC_WS_URL=ws://localhost:5000
 pnpm dev
 ```
 Open [http://localhost:3000](http://localhost:3000) in your browser. The server automatically binds to `0.0.0.0` so mobile devices on your local network can connect directly.
-
----
-
-## Android Mobile App & APK Guide
-
-Onechat packages natively for Android using **Capacitor**.
-
-### Downloading the APK
-Pre-built signed Android APKs are available directly on the **[GitHub Releases Page](https://github.com/Adii9669/milonext/releases)**.
-1. Open [GitHub Releases](https://github.com/Adii9669/milonext/releases) on your Android device.
-2. Under **Assets**, tap **`Onechat-v1.0.x.apk`** to download and install.
-
----
-
-### Building the APK Locally
-If you want to build the Android APK on your machine:
-
-```bash
-# 1. Sync web assets with Capacitor
-pnpm android:sync
-
-# 2. Build Debug APK
-pnpm android:apk:debug
-
-# 3. Output location:
-# android/app/build/outputs/apk/debug/app-debug.apk
-```
-
-To open the project inside Android Studio:
-```bash
-pnpm android:open
-```
-
----
-
-## Automated CI/CD (GitHub Actions)
-
-This repository includes two automated workflows:
-
-1. **`build-apk.yml`**: Automatically verifies builds and generates test debug APKs on every push to `main` and `dev`.
-2. **`release-apk.yml`**: Builds and publishes a new **GitHub Release** with the standalone `.apk` attached as a downloadable asset whenever a version tag (e.g. `v1.0.1`) is pushed or manually triggered.
-
-### Publishing a New Release:
-```bash
-git tag v1.0.1
-git push origin v1.0.1
-```
-*GitHub Actions will automatically build `Onechat-v1.0.1.apk` and attach it to the release page within ~3 minutes.*
 
 ---
 

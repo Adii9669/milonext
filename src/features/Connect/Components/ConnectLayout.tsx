@@ -448,7 +448,11 @@ export function ConnectLayout() {
             />
           </div>
         ) : !hasActiveConversation ? (
-          <div className="flex-1 flex flex-col h-full bg-[var(--oc-bg-chat)]" />
+          <div className="grid flex-1 place-items-center bg-[var(--oc-bg-chat)] px-4 text-sm">
+            <p role="status">{queries.channelsLoading || queries.friendsLoading
+              ? "Loading conversations…"
+              : "Choose a conversation to see its messages."}</p>
+          </div>
         ) : (
           <OnechatChatContainer
             channel={selection.selectedChannel}

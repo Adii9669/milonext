@@ -115,6 +115,8 @@ export function OnechatChatContainer({
     setInput,
     allMessages,
     loadingHistory,
+    historyError,
+    retryHistory,
     containerRef,
     endRef,
     handleSend,
@@ -814,6 +816,8 @@ export function OnechatChatContainer({
             messages={allMessages}
             plans={plans}
             loading={loadingHistory || plansLoading}
+            historyError={historyError}
+            onRetryHistory={retryHistory}
             containerRef={containerRef}
             endRef={endRef}
             isChannel={Boolean(channel)}

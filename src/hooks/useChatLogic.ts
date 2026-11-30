@@ -358,6 +358,8 @@ export function useChatLogic({
         deleteError,
         removeMessage,
         loadingHistory,
+        historyError: historyQuery.isError,
+        retryHistory: () => { void historyQuery.refetch(); },
         containerRef,
         endRef,
         handleSend,

@@ -4,24 +4,21 @@ import { useEffect, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { Message } from "@/src/features/Chat/types/messages";
 import { User } from "@/src/types/user";
+import { sendChatMessage, type SendMessagePayload } from "@/src/features/Chat/api/messageApi";
+import { refreshToken } from "@/src/lib/api/refreshToken";
+import { env } from "@/src/lib/env";
 
 /* =========================
    Types
 ========================= */
 
 export type OutgoingWSMessage =
-  | { type: "dm"; receiverId: string; content: string }
-  | { type: "channel_message"; channelId: string; content: string }
   | { type: "typing_start"; channelId: string }
   | { type: "typing_stop"; channelId: string }
   | { type: "join_channel"; channelId: string }
   | { type: "leave_channel"; channelId: string }
   | { type: "delivered"; messageId: string }
   | { type: "read"; messageId: string };
-
-export type WSRequestMessage =
-  | { type: "dm"; receiverId: string; content: string }
-  | { type: "channel"; channelId: string; content: string };
 
 export type WSMessageEvent = {
   event: "message";
@@ -126,8 +123,11 @@ export function useWebsocket(user: User | null, onChannelCreated?: (channel: WSC
   const [typing, setTyping] = useState<Record<string, string[]>>({});
 
   const reconnectRef = useRef<number | null>(null);
-  const destroyedRef = useRef(false);
-  const connectingRef = useRef(false);
+  const userId = user?.id;
+  const activeUserId = useRef(userId);
+  useEffect(() => {
+    activeUserId.current = userId;
+  }, [userId]);
 
   const typingTimeouts = useRef<Record<string, Record<string, number>>>({});
   const seenPlanEventIDs = useRef<Set<string>>(new Set());
@@ -137,11 +137,9 @@ export function useWebsocket(user: User | null, onChannelCreated?: (channel: WSC
   ========================== */
 
   useEffect(() => {
-    if (!user) return;
-    destroyedRef.current = false;
-
-    if (connectingRef.current) return;
-    connectingRef.current = true;
+    if (!userId) return;
+    let stopped = false;
+    let reconnectDelay = 1_000;
 
     const connect = () => {
       if (
@@ -151,17 +149,16 @@ export function useWebsocket(user: User | null, onChannelCreated?: (channel: WSC
         return;
       }
 
-      const API_URL =
-        process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
-
-      const WS_URL = API_URL.replace(/^http/, "ws");
-
-      const ws = new WebSocket(`${WS_URL}/api/ws`);
+      const socketUrl = new URL("/api/ws", env.NEXT_PUBLIC_API_URL);
+      socketUrl.protocol = socketUrl.protocol === "https:" ? "wss:" : "ws:";
+      const ws = new WebSocket(socketUrl);
+      let opened = false;
       wsRef.current = ws;
 
       ws.onopen = () => {
+        opened = true;
         setConnected(true);
-        connectingRef.current = false;
+        reconnectDelay = 1_000;
 
         while (
           outgoingQueue.current.length > 0 &&
@@ -248,7 +245,7 @@ export function useWebsocket(user: User | null, onChannelCreated?: (channel: WSC
               sender: m.sender,
               channelId: m.channelId ?? undefined,
               receiverId: m.receiverId ?? undefined,
-              isMine: m.sender?.id === user?.id,
+              isMine: m.sender?.id === userId,
               status: "sent",
               fileUrl: m.fileUrl ?? undefined,
               filePreviewUrl: m.filePreviewUrl ?? undefined,
@@ -257,30 +254,9 @@ export function useWebsocket(user: User | null, onChannelCreated?: (channel: WSC
               mimeType: m.mimeType ?? undefined,
             };
 
-            setMessages((prev) => {
-              if (prev.some((existing) => existing.id === message.id)) return prev;
-              if (message.isMine) {
-                const idx = prev.findIndex(
-                  (p) =>
-                    p.isMine &&
-                    p.content === message.content &&
-                    (!p.sender || !p.sender.id) &&
-                    Math.abs(
-                      new Date(p.createdAt).getTime() -
-                        new Date(message.createdAt).getTime(),
-                    ) < 60000,
-                );
-
-                if (idx !== -1) {
-                  const copy = [...prev];
-                  copy[idx] = { ...copy[idx], ...message };
-                  return copy;
-                }
-
-                return [...prev, message];
-              }
-              return [...prev, message];
-            });
+            setMessages((prev) =>
+              prev.some((existing) => existing.id === message.id) ? prev : [...prev, message],
+            );
 
             return;
           }
@@ -299,7 +275,7 @@ export function useWebsocket(user: User | null, onChannelCreated?: (channel: WSC
                 prev.map((m) => (m.id === id ? { ...m, status } : m)),
               );
               if (status === "read") {
-                void queryClient.invalidateQueries({ queryKey: ["conversationSummaries", user.id] });
+                void queryClient.invalidateQueries({ queryKey: ["conversationSummaries", userId] });
               }
             }
 
@@ -310,35 +286,43 @@ export function useWebsocket(user: User | null, onChannelCreated?: (channel: WSC
         }
       };
 
-      ws.onclose = () => {
+      ws.onclose = async () => {
+        if (stopped || wsRef.current !== ws) return;
         setConnected(false);
-        connectingRef.current = false;
         wsRef.current = null;
-
-        if (destroyedRef.current) return;
-
-        reconnectRef.current = window.setTimeout(connect, 1000);
+        if (!opened) {
+          try {
+            const response = await fetch(new URL("/api/me", env.NEXT_PUBLIC_API_URL), {
+              credentials: "include",
+            });
+            if (!stopped && response.status === 401 && response.headers.get("X-Token-Expired") === "true") {
+              await refreshToken();
+            }
+          } catch {
+            // A failed session probe can be retried after the backoff.
+          }
+        }
+        if (!stopped) {
+          reconnectRef.current = window.setTimeout(connect, reconnectDelay);
+          reconnectDelay = Math.min(reconnectDelay * 2, 30_000);
+        }
       };
     };
 
     connect();
 
     return () => {
-      destroyedRef.current = true;
+      stopped = true;
 
       if (reconnectRef.current) {
         window.clearTimeout(reconnectRef.current);
       }
 
-      if (
-        wsRef.current &&
-        (wsRef.current.readyState === WebSocket.OPEN ||
-          wsRef.current.readyState === WebSocket.CONNECTING)
-      ) {
-        wsRef.current.close();
-      }
+      const socket = wsRef.current;
+      wsRef.current = null;
+      socket?.close();
     };
-  }, [user]);
+  }, [userId, queryClient]);
 
   /* =========================
      Send Helpers
@@ -354,33 +338,20 @@ export function useWebsocket(user: User | null, onChannelCreated?: (channel: WSC
     return false;
   };
 
-  function sendMessage(msg: WSRequestMessage) {
-    const outgoing: OutgoingWSMessage =
-      msg.type === "channel"
-        ? { type: "channel_message", channelId: msg.channelId, content: msg.content }
-        : { type: "dm", receiverId: msg.receiverId, content: msg.content };
-
-    const optimistic: Message = {
-      id: crypto.randomUUID(),
-      type: msg.type,
-      content: msg.content,
-      createdAt: new Date().toISOString(),
+  async function sendMessage(msg: SendMessagePayload) {
+    const saved = await sendChatMessage(msg);
+    if (!saved?.id) throw new Error("Onechat did not confirm the saved message.");
+    if (activeUserId.current !== userId) return;
+    const message: Message = {
+      ...saved,
       isMine: true,
-      isOptimistic: true,
       channelId: msg.type === "channel" ? msg.channelId : undefined,
       receiverId: msg.type === "dm" ? msg.receiverId : undefined,
-      status: "sent",
+      status: saved.status ?? "sent",
     };
-
-    setMessages((prev) => [...prev, optimistic]);
-
-    if (!sendOutgoing(outgoing)) {
-      const retry = window.setInterval(() => {
-        if (sendOutgoing(outgoing)) clearInterval(retry);
-      }, 500);
-
-      window.setTimeout(() => clearInterval(retry), 5000);
-    }
+    setMessages((prev) =>
+      prev.some((existing) => existing.id === message.id) ? prev : [...prev, message],
+    );
   }
 
   function sendDelivered(messageId: string) {

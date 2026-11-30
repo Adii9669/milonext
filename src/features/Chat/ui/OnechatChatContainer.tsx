@@ -59,19 +59,12 @@ import {
   DropdownMenuTrigger,
 } from "@/src/shared/components/ui/dropdown-menu";
 
-interface SendMessagePayload {
-  type: "channel" | "dm";
-  channelId?: string;
-  receiverId?: string;
-  content: string;
-}
-
 interface OnechatChatContainerProps {
   channel: Channel | null;
   friend: Friends | null;
   messages: Message[];
   deletedMessageIds?: string[];
-  sendMessage: (msg: SendMessagePayload) => void;
+  sendMessage: (msg: import("@/src/features/Chat/api/messageApi").SendMessagePayload) => Promise<void>;
   connected: boolean;
   sendDelivered?: (messageId: string) => void;
   currentUser?: { id?: string; name?: string; username?: string } | null;
@@ -120,6 +113,9 @@ export function OnechatChatContainer({
     containerRef,
     endRef,
     handleSend,
+    sendText,
+    sendError,
+    sending,
     handleUpload,
     removeMessage,
     deleteError,
@@ -354,9 +350,7 @@ export function OnechatChatContainer({
   }, []);
 
   const handleSharePlace = (place: string) => {
-    const content = `Place: ${place}`;
-    if (channel) sendMessage({ type: "channel", channelId: channel.id, content });
-    else if (friend) sendMessage({ type: "dm", receiverId: friend.id, content });
+    void sendText(`Place: ${place}`);
   };
 
   const triggerFilePicker = (accept?: string, capture?: string) => {
@@ -385,8 +379,7 @@ export function OnechatChatContainer({
   const handleShareJam = () => {
     if (currentJamStation) {
       const content = createJamMessageContent(currentJamStation);
-      if (channel) sendMessage({ type: "channel", channelId: channel.id, content });
-      else if (friend) sendMessage({ type: "dm", receiverId: friend.id, content });
+      void sendText(content);
     } else {
       openJamPanel();
     }
@@ -400,7 +393,8 @@ export function OnechatChatContainer({
     .join("")
     .toUpperCase();
 
-  const canSend = connected && Boolean(input.trim()) && !uploading;
+  const hasText = Boolean(input.trim());
+  const canSend = hasText && !uploading && !sending;
 
   if (!channel && !friend) {
     return (
@@ -811,6 +805,9 @@ export function OnechatChatContainer({
               {deleteError}
             </div>
           )}
+          {sendError && (
+            <div className="px-6 py-2 text-xs text-red-400" role="alert">{sendError}</div>
+          )}
 
           <OnechatMessageList
             messages={allMessages}
@@ -1054,19 +1051,19 @@ export function OnechatChatContainer({
             />
           ) : (
             <button
-              type={canSend ? "submit" : "button"}
-              disabled={!connected || uploading}
+              type={hasText ? "submit" : "button"}
+              disabled={uploading || sending || (!hasText && !connected)}
               onClick={(e) => {
-                if (!canSend) {
+                if (!hasText) {
                   e.preventDefault();
                   handleStartVoiceRecording();
                 }
               }}
               className="w-10 h-10 flex items-center justify-center rounded-lg bg-[#6E53CC] text-white hover:bg-[#7E64E0] active:scale-95 transition-all shadow-[0_2px_12px_rgba(110,83,204,0.35)] shrink-0 cursor-pointer"
-              title={canSend ? "Send message (Enter)" : "Record voice message"}
-              aria-label={canSend ? "Send message" : "Record voice message"}
+              title={hasText ? "Send message (Enter)" : "Record voice message"}
+              aria-label={sending ? "Sending message" : hasText ? "Send message" : "Record voice message"}
             >
-              {canSend ? <Send size={18} /> : <Mic size={20} />}
+              {hasText ? <Send size={18} /> : <Mic size={20} />}
             </button>
           )}
         </form>

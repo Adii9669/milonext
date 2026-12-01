@@ -13,6 +13,7 @@ import {
   Paperclip,
   Smile,
   Send,
+  Check,
   Calendar,
   Vote,
   MapPin,
@@ -34,6 +35,7 @@ import { Channel } from "@/src/types/channel";
 import { Friends } from "@/src/types/friends";
 import { Message } from "@/src/features/Chat/types/messages";
 import { Plan, CreatePlanInput } from "@/src/features/Chat/types/plans";
+import { replyPreview } from "@/src/features/Chat/utils/replyPreview";
 import { useChatLogic } from "@/src/hooks/useChatLogic";
 import { createChannelPlan, createDMPlan, getChannelPlans, getDMPlans } from "@/src/features/Chat/api/planApi";
 import { CreatePlanModal } from "@/src/features/Chat/ui/CreatePlanModal";
@@ -73,6 +75,7 @@ interface OnechatChatContainerProps {
   startTyping?: () => void;
   stopTyping?: () => void;
   onBack?: () => void;
+  beforeLeaveChatRef?: React.RefObject<(() => boolean) | null>;
   channelMembers?: Array<{ name?: string; username?: string; user?: { name?: string; username?: string } }>;
   sidebarCollapsed: boolean;
   onToggleSidebar: () => void;
@@ -81,6 +84,7 @@ interface OnechatChatContainerProps {
   onOpenMembersPanel?: () => void;
   planEvents?: PlanRealtimeEvent[];
   onPlansUpdated?: (plans: Plan[]) => void;
+  onTimelineMessages?: (key: string, messages: Message[]) => void;
 }
 
 export function OnechatChatContainer({
@@ -94,6 +98,7 @@ export function OnechatChatContainer({
   sendDelivered,
   getTypingUsers,
   onBack,
+  beforeLeaveChatRef,
   channelMembers = [],
   sidebarCollapsed,
   onToggleSidebar,
@@ -102,10 +107,21 @@ export function OnechatChatContainer({
   onOpenMembersPanel,
   planEvents = [],
   onPlansUpdated,
+  onTimelineMessages,
 }: OnechatChatContainerProps) {
   const {
     input,
     setInput,
+    editing,
+    editDeleted,
+    editHasChanges,
+    cancelEdit,
+    startEdit,
+    editLatest,
+    replyTarget,
+    replyRemoved,
+    setReply,
+    findQuotedMessage,
     allMessages,
     loadingHistory,
     historyError,
@@ -130,6 +146,33 @@ export function OnechatChatContainer({
     connected,
     sendDelivered,
   });
+
+  useEffect(() => {
+    const key = channel ? `channel:${channel.id}` : friend ? `dm:${friend.id}` : "";
+    onTimelineMessages?.(key, allMessages);
+  }, [channel, friend, allMessages, onTimelineMessages]);
+
+  const requestLeaveEdit = useCallback(() => {
+    if (!editing) return true;
+    if (sending || (editHasChanges && !window.confirm("Discard this message edit?"))) return false;
+    cancelEdit();
+    return true;
+  }, [editing, sending, editHasChanges, cancelEdit]);
+
+  useEffect(() => {
+    if (!beforeLeaveChatRef) return;
+    beforeLeaveChatRef.current = requestLeaveEdit;
+    return () => {
+      if (beforeLeaveChatRef.current === requestLeaveEdit) beforeLeaveChatRef.current = null;
+    };
+  }, [beforeLeaveChatRef, requestLeaveEdit]);
+
+  useEffect(() => {
+    if (!editHasChanges) return;
+    const confirmUnload = (event: BeforeUnloadEvent) => event.preventDefault();
+    window.addEventListener("beforeunload", confirmUnload);
+    return () => window.removeEventListener("beforeunload", confirmUnload);
+  }, [editHasChanges]);
 
   const typingNames = channel ? getTypingUsers?.(channel.id) ?? [] : [];
   const [plans, setPlans] = useState<Plan[]>([]);
@@ -394,7 +437,7 @@ export function OnechatChatContainer({
     .toUpperCase();
 
   const hasText = Boolean(input.trim());
-  const canSend = hasText && !uploading && !sending;
+  const canSend = (hasText || !!editing?.fileUrl) && !uploading && !sending && (!editing || connected);
 
   if (!channel && !friend) {
     return (
@@ -821,6 +864,18 @@ export function OnechatChatContainer({
             typingNames={typingNames}
             seenCount={channel ? Math.max(channelMembers.length - 1, 0) : 0}
             currentUserId={currentUser?.id}
+            onReply={(message) => {
+              setReply(message);
+              textareaRef.current?.focus();
+            }}
+            onEdit={(message) => {
+              if (isRecording || audioUrl) return;
+              setToolsOpen(false);
+              startEdit(message);
+              textareaRef.current?.focus();
+            }}
+            findQuotedMessage={findQuotedMessage}
+            deletedMessageIds={deletedMessageIds}
             onDeleteMessage={async (msg, scope) => {
               if (
                 scope === "everyone" &&
@@ -843,7 +898,7 @@ export function OnechatChatContainer({
       {/* ── Fixed Message Composer (Divriots Mobile Stack Style) ──── */}
       <div
         ref={toolsContainerRef}
-        className="oc-composer-container fixed bottom-0 inset-x-0 z-50 pb-safe bg-[#121316]/95 backdrop-blur-xl border-t border-[#22242a] shadow-[0_-2px_16px_rgba(0,0,0,0.5)] md:relative md:bg-transparent md:border-0 md:shadow-none md:pb-0 px-2 py-2 md:p-3"
+        className="fixed inset-x-0 bottom-0 z-50 bg-[#292929] px-2 pt-2 pb-[max(0.5rem,env(safe-area-inset-bottom))] md:relative md:bg-transparent md:p-3"
       >
         {/* Vertical Attachment & Action Menu (WhatsApp-style) */}
         <AnimatePresence>
@@ -967,9 +1022,66 @@ export function OnechatChatContainer({
           />
         )}
 
-        {/* Composer Form / Row */}
+        {editing && (
+          <div className="mb-2 flex items-center gap-2 rounded-xl border-l-2 border-[#A78BFA] bg-[#191a1e] px-3 py-2">
+            <div className="min-w-0 flex-1">
+              <div className="text-xs font-semibold text-[#A78BFA]">Edit message</div>
+              <div className="truncate text-xs text-[#d4d4d8]">{editing.content || "Caption"}</div>
+            </div>
+            {!hasText && !editing.fileUrl && (
+              <button
+                type="button"
+                className="text-xs text-red-300"
+                disabled={sending}
+                onClick={() => {
+                  if (!window.confirm("Delete this message for everyone?")) return;
+                  void removeMessage(editing.id, "everyone").then(cancelEdit).catch(() => {});
+                }}
+              >Delete message</button>
+            )}
+            <button type="button" aria-label="Cancel edit" className="oc-btn-icon" disabled={sending} onClick={requestLeaveEdit}>
+              <X size={17} />
+            </button>
+          </div>
+        )}
+        {editDeleted && (
+          <div role="status" className="mb-2 flex items-center justify-between px-3 text-xs">
+            <span>The message you were editing was deleted.</span>
+            <button type="button" aria-label="Dismiss edit notice" className="oc-btn-icon" onClick={cancelEdit}>
+              <X size={17} />
+            </button>
+          </div>
+        )}
+        {replyTarget && (
+          <div className="mb-2 flex items-center gap-2 rounded-xl border-l-2 border-[#A78BFA] bg-[#191a1e] px-3 py-2">
+            {replyTarget.mimeType?.startsWith("image/") && replyTarget.filePreviewUrl && (
+              <img
+                src={`${process.env.NEXT_PUBLIC_API_URL}${replyTarget.filePreviewUrl}`}
+                alt=""
+                className="size-9 rounded-md object-cover"
+              />
+            )}
+            <div className="min-w-0 flex-1">
+              <div className="truncate text-xs font-semibold text-[#A78BFA]">
+                Replying to {replyTarget.isMine ? "You" : replyTarget.sender?.name || friend?.name || "member"}
+              </div>
+              <div className="truncate text-xs text-[#d4d4d8]">{replyPreview(replyTarget)}</div>
+            </div>
+            <button type="button" aria-label="Cancel reply" className="oc-btn-icon" onClick={() => setReply()}>
+              <X size={17} />
+            </button>
+          </div>
+        )}
+        {replyRemoved && (
+          <div role="status" className="mb-2 flex items-center justify-between px-3 text-xs">
+            <span>Original message was removed. Your draft is still here.</span>
+            <button type="button" aria-label="Dismiss reply notice" className="oc-btn-icon" onClick={() => setReply()}>
+              <X size={17} />
+            </button>
+          </div>
+        )}
         <form
-          className="flex items-center gap-2 w-full"
+          className="flex min-h-13 w-full items-center gap-1 rounded-xl border border-[#333338] bg-[#191a1e] px-1.5 py-0.5 transition-colors focus-within:border-[#A78BFA]"
           onSubmit={(e) => {
             e.preventDefault();
             if (canSend) handleSend();
@@ -979,16 +1091,17 @@ export function OnechatChatContainer({
           <button
             type="button"
             onClick={() => setToolsOpen(!toolsOpen)}
-            className="w-10 h-10 rounded-full text-[#A78BFA] hover:bg-[#1e2025] flex items-center justify-center shrink-0 transition-colors active:scale-95 cursor-pointer"
+            disabled={!!editing}
+            className="w-10 h-10 rounded-lg text-[#9ba1a6] hover:bg-[#25262b] flex items-center justify-center shrink-0 transition-colors active:scale-95 cursor-pointer"
             title="Add tools / attachment"
-            aria-label="Attach media"
+            aria-label={toolsOpen ? "Close composer actions" : "Composer actions"}
+            aria-expanded={toolsOpen}
           >
             {toolsOpen ? <X size={20} /> : <Plus size={22} />}
           </button>
 
-          {/* Teams-style input container (Kept visible on large screens when recording) */}
           <div
-            className={`flex-1 items-center bg-[#1F1F1F] border border-[#333338] rounded-lg px-3.5 py-1.5 min-h-[40px] focus-within:ring-1 focus-within:ring-[#6E53CC] focus-within:border-[#6E53CC] transition-all ${
+            className={`min-w-0 flex-1 items-center gap-1 ${
               isRecording || !!audioUrl
                 ? "hidden sm:flex opacity-60 pointer-events-none"
                 : "flex"
@@ -1000,21 +1113,32 @@ export function OnechatChatContainer({
               value={input}
               onChange={(e) => setInput(e.target.value)}
               onKeyDown={(e) => {
-                if (e.key === "Enter" && !e.shiftKey) {
+                if (e.key === "Escape" && editing) {
+                  e.preventDefault();
+                  requestLeaveEdit();
+                } else if (e.key === "ArrowUp" && !input && !editing && editLatest()) {
+                  e.preventDefault();
+                } else if (e.key === "Escape" && replyTarget) {
+                  e.preventDefault();
+                  setReply();
+                } else if (e.key === "Enter" && !e.shiftKey) {
                   e.preventDefault();
                   if (canSend) handleSend();
                 }
               }}
-              placeholder={isRecording || !!audioUrl ? "Recording audio message..." : "Type a message..."}
-              disabled={!connected || uploading || isRecording || !!audioUrl}
-              className="w-full bg-transparent border-0 outline-none text-[#f0f2f5] placeholder:text-[#8A8A8A] text-sm focus:ring-0 p-0 resize-none max-h-24 leading-snug"
+              aria-label="Message"
+              placeholder={isRecording || !!audioUrl
+                ? "Recording audio message…"
+                : channel ? `Message #${channel.name}` : friend ? `Message @${friend.name}` : "Type a message…"}
+              disabled={(!connected && !editing) || (!!editing && sending) || uploading || isRecording || !!audioUrl}
+              className="min-w-0 flex-1 resize-none border-0 bg-transparent p-0 text-sm leading-snug text-[#f0f2f5] outline-none placeholder:text-[#9ba1a6] focus:ring-0 max-h-24"
             />
 
             {/* Upload file button */}
             <button
               type="button"
               onClick={() => triggerFilePicker()}
-              disabled={!connected || uploading}
+              disabled={!connected || uploading || !!editing}
               className="w-8 h-8 flex items-center justify-center rounded-md text-[#9ba1a6] hover:text-[#f0f2f5] transition-colors shrink-0 cursor-pointer disabled:opacity-50"
               title="Upload file"
               aria-label="Upload file"
@@ -1051,19 +1175,19 @@ export function OnechatChatContainer({
             />
           ) : (
             <button
-              type={hasText ? "submit" : "button"}
-              disabled={uploading || sending || (!hasText && !connected)}
+              type={hasText || editing ? "submit" : "button"}
+              disabled={editing ? !canSend : uploading || sending || (!hasText && !connected)}
               onClick={(e) => {
-                if (!hasText) {
+                if (!hasText && !editing) {
                   e.preventDefault();
                   handleStartVoiceRecording();
                 }
               }}
-              className="w-10 h-10 flex items-center justify-center rounded-lg bg-[#6E53CC] text-white hover:bg-[#7E64E0] active:scale-95 transition-all shadow-[0_2px_12px_rgba(110,83,204,0.35)] shrink-0 cursor-pointer"
-              title={hasText ? "Send message (Enter)" : "Record voice message"}
-              aria-label={sending ? "Sending message" : hasText ? "Send message" : "Record voice message"}
+              className="flex size-10 shrink-0 cursor-pointer items-center justify-center rounded-lg text-[#A78BFA] transition-colors hover:bg-[#25262b] disabled:cursor-default disabled:opacity-50"
+              title={editing ? "Save edit" : hasText ? "Send message (Enter)" : "Record voice message"}
+              aria-label={editing ? "Save edit" : sending ? "Sending message" : hasText ? "Send message" : "Record voice message"}
             >
-              {hasText ? <Send size={18} /> : <Mic size={20} />}
+              {editing ? <Check size={18} /> : hasText ? <Send size={18} /> : <Mic size={20} />}
             </button>
           )}
         </form>

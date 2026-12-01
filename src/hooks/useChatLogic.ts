@@ -8,7 +8,11 @@ import { Friends } from "@/src/types/friends";
 import { Message, PaginatedMessages } from "@/src/features/Chat/types/messages";
 import { chatApi } from "@/src/lib/api";
 import { uploadChatFile } from "@/src/lib/files/api";
-import { deleteChatMessage, type SendMessagePayload } from "@/src/features/Chat/api/messageApi";
+import { deleteChatMessage, getMessageActions, reviseChatMessage, type MessageEditVersion, type SendMessagePayload } from "@/src/features/Chat/api/messageApi";
+
+import { ApiError } from "@/src/lib/api/handleResponse";
+import { applyMessageRevision, compareEditTimes, deleteMessageContent } from "@/src/features/Chat/utils/messageRevision";
+import { isMessageActionsEnabled } from "@/src/features/Chat/utils/featureFlag";
 
 const HISTORY_PAGE_SIZE = 50;
 const HISTORY_STALE_TIME = 5 * 60_000;
@@ -38,7 +42,9 @@ export function useChatLogic({
     sendDelivered,
 }: UseChatLogicProps) {
     const queryClient = useQueryClient();
-    const [input, setInput] = useState("");
+    const [legacyInput, setLegacyInput] = useState("");
+    const [edit, setEdit] = useState<{ key: string; message: Message; text: string } | null>(null);
+    const [drafts, setDrafts] = useState<Record<string, { input: string; reply?: Message }>>({});
     const [uploading, setUploading] = useState(false);
     const [locallyHiddenIds, setLocallyHiddenIds] = useState<string[]>([]);
     const [deleteError, setDeleteError] = useState("");
@@ -51,6 +57,49 @@ export function useChatLogic({
 
     const previousLastMessageIdRef = useRef<string | null>(null);
     const activeChatKey = channel ? `channel:${channel.id}` : friend ? `dm:${friend.id}` : "";
+    const actionsEnabled = isMessageActionsEnabled();
+    const draftKey = `${currentUser?.id ?? ""}:${activeChatKey}`;
+    const activeEdit = actionsEnabled && edit?.key === draftKey ? edit : null;
+    const savedReply = actionsEnabled ? drafts[draftKey]?.reply : undefined;
+    function setInput(value: string | ((previous: string) => string)) {
+        if (editing) {
+            setEdit({ ...editing, text: typeof value === "function" ? value(editing.text) : value });
+            return;
+        }
+        if (!actionsEnabled) {
+            setLegacyInput(value);
+            return;
+        }
+        setDrafts((previous) => {
+            const draft = previous[draftKey] ?? { input: "" };
+            return { ...previous, [draftKey]: { ...draft, input: typeof value === "function" ? value(draft.input) : value } };
+        });
+    }
+    function setReply(message?: Message) {
+        setEdit(null);
+        setDrafts((previous) => ({
+            ...previous,
+            [draftKey]: { input: previous[draftKey]?.input ?? "", reply: message },
+        }));
+    }
+    function clearSentReply(id: string | undefined) {
+        if (!id) return;
+        setDrafts((previous) => {
+            const draft = previous[draftKey];
+            return draft?.reply?.id === id ? { ...previous, [draftKey]: { input: draft.input } } : previous;
+        });
+    }
+    function startEdit(message: Message) {
+        if (!actionsEnabled || !canEditMessage(message) || sendingRef.current || uploading) return;
+        setSendError("");
+        setEdit({ key: draftKey, message, text: message.content });
+    }
+
+    function cancelEdit() {
+        setEdit(null);
+        setSendError("");
+    }
+
     const activeChatKeyRef = useRef(activeChatKey);
     useEffect(() => {
       activeChatKeyRef.current = activeChatKey;
@@ -90,7 +139,7 @@ export function useChatLogic({
         getNextPageParam: (lastPage) =>
             lastPage.hasMore && lastPage.nextCursor ? lastPage.nextCursor : undefined,
         enabled: Boolean(userId && chatId !== "none"),
-        staleTime: HISTORY_STALE_TIME,
+        staleTime: actionsEnabled && chatType === "channel" ? 0 : HISTORY_STALE_TIME,
         gcTime: HISTORY_CACHE_TIME,
         refetchOnWindowFocus: false,
         refetchOnReconnect: true,
@@ -220,11 +269,33 @@ export function useChatLogic({
         );
     }, [history, filteredLive, removedIds]);
 
+    const editDeleted = !!activeEdit && (deletedMessageIds.includes(activeEdit.message.id) || locallyHiddenIds.includes(activeEdit.message.id) ||
+        allMessages.some((message) => message.id === activeEdit.message.id && message.deletedAt));
+    const editing = editDeleted ? null : activeEdit;
+    const editHasChanges = !!editing && editing.text.trim() !== editing.message.content.trim();
+    const input = editing?.text ?? (actionsEnabled ? drafts[draftKey]?.input ?? "" : legacyInput);
     const removeMessage = async (messageId: string, scope: "me" | "everyone") => {
         setDeleteError("");
         try {
-            await deleteChatMessage(messageId, scope);
-            setLocallyHiddenIds((previous) => previous.includes(messageId) ? previous : [...previous, messageId]);
+            const result = await deleteChatMessage(messageId, scope, actionsEnabled);
+            if (result && result.deletedAt) {
+                const deletedAt = result.deletedAt;
+                queryClient.setQueriesData<InfiniteData<PaginatedMessages>>(
+                    { queryKey: ["chat-history", userId] },
+                    (data) => data && {
+                        ...data,
+                        pages: data.pages.map((page) => ({
+                            ...page,
+                            messages: page.messages.map((message) =>
+                                message.id === messageId ? deleteMessageContent(message, deletedAt) : message),
+                        })),
+                    },
+                );
+                void queryClient.invalidateQueries({ queryKey: ["chat-history", userId] });
+            } else {
+                setLocallyHiddenIds((previous) => previous.includes(messageId) ? previous : [...previous, messageId]);
+            }
+            void queryClient.invalidateQueries({ queryKey: ["conversationSummaries", userId] });
         } catch (error) {
             setDeleteError(error instanceof Error ? error.message : "Could not delete the message.");
             throw error;
@@ -266,7 +337,7 @@ export function useChatLogic({
         if (!connected || !friend?.id || loadingHistory || !sendDelivered) return;
         const sendReceipt = () => {
             if (document.visibilityState === "visible" && containerRef.current?.getClientRects().length) return;
-            const next = allMessages.find((message) => !message.isMine && !message.isOptimistic &&
+            const next = allMessages.find((message) => !message.deletedAt && !message.isMine && !message.isOptimistic &&
                 message.status !== "read" && message.status !== "delivered" &&
                 !deliveredSentRef.current.has(message.id));
             if (!next) return;
@@ -280,7 +351,7 @@ export function useChatLogic({
 
     useEffect(() => {
         if (!userId || chatType === "none" || loadingHistory) return;
-        const newest = allMessages.findLast((message) => !message.isMine && !message.isOptimistic);
+        const newest = allMessages.findLast((message) => !message.deletedAt && !message.isMine && !message.isOptimistic);
         const timeline = containerRef.current;
         if (!newest || !timeline) return;
         const readKey = `${userId}:${activeChatKey}:${newest.id}`;
@@ -308,15 +379,42 @@ export function useChatLogic({
         };
     }, [activeChatKey, allMessages, chatId, chatType, loadingHistory, queryClient, userId]);
 
+    const replyRemoved = !!savedReply && (removedIds.has(savedReply.id) ||
+        allMessages.some((message) => message.id === savedReply.id && message.deletedAt));
+    const replyTarget = replyRemoved || editing ? undefined : allMessages.find((message) => message.id === savedReply?.id) ?? savedReply;
+
+    async function findQuotedMessage(id: string): Promise<boolean> {
+        if (removedIds.has(id)) return false;
+        if (allMessages.some((message) => message.id === id)) return true;
+        const chat = activeChatKey;
+        try {
+            await getMessageActions(id);
+            let more = historyQuery.hasNextPage;
+            while (more && activeChatKeyRef.current === chat) {
+                const result = await historyQuery.fetchNextPage({ cancelRefetch: false });
+                if (result.isError) return false;
+                if (result.data?.pages.some((page) => page.messages.some((message) => message.id === id))) {
+                    return activeChatKeyRef.current === chat;
+                }
+                more = result.hasNextPage;
+            }
+        } catch {
+            return false;
+        }
+        return false;
+    }
+
     const handleUpload = async (file: File, captionOverride?: string) => {
         if (!channel && !friend) throw new Error("Select a chat before attaching a file.");
+        if (editing) throw new Error("Finish editing before attaching a file.");
         const targetKey = activeChatKey;
         const caption = captionOverride !== undefined ? captionOverride : input;
         setUploading(true);
         try {
             const message = await uploadChatFile(file, channel
                 ? { type: "channel", channelId: channel.id }
-                : { type: "dm", receiverId: friend!.id }, caption);
+                : { type: "dm", receiverId: friend!.id }, caption, replyTarget?.id);
+            clearSentReply(replyTarget?.id);
             if (activeChatKeyRef.current === targetKey) {
                 const uploaded: Message = { ...message, isMine: true, status: "sent" };
                 queryClient.setQueryData<HistoryData>(historyKey, (old) =>
@@ -327,6 +425,11 @@ export function useChatLogic({
                 }
             }
             return message;
+        } catch (error) {
+            if (error instanceof Error && error.message.trim() === "Original message is unavailable.") {
+                clearSentReply(replyTarget?.id);
+            }
+            throw error;
         } finally {
             setUploading(false);
         }
@@ -336,17 +439,21 @@ export function useChatLogic({
        Send Message
     ========================== */
     const sendText = async (content: string): Promise<boolean> => {
-        if (!content.trim() || (!channel && !friend) || sendingRef.current) return false;
+        if (editing || !content.trim() || (!channel && !friend) || sendingRef.current) return false;
         sendingRef.current = true;
         setSending(true);
         setSendError("");
         const target = activeChatKey;
         try {
             await sendMessage(channel
-                ? { type: "channel", channelId: channel.id, content }
-                : { type: "dm", receiverId: friend!.id, content });
+                ? { type: "channel", channelId: channel.id, content, replyToId: replyTarget?.id }
+                : { type: "dm", receiverId: friend!.id, content, replyToId: replyTarget?.id });
+            clearSentReply(replyTarget?.id);
             return true;
         } catch (error) {
+            if (error instanceof Error && error.message.trim() === "Original message is unavailable.") {
+                clearSentReply(replyTarget?.id);
+            }
             if (activeChatKeyRef.current === target) {
                 setSendError(error instanceof Error && !(error instanceof TypeError)
                     ? error.message
@@ -359,7 +466,50 @@ export function useChatLogic({
         }
     };
 
+    const saveEdit = async () => {
+        if (!editing || sendingRef.current || !connected) return;
+        const { message, text } = editing;
+        const content = text.trim();
+        if (!editHasChanges) {
+            cancelEdit();
+            return;
+        }
+        if (!content && !message.fileUrl) return;
+        if (new TextEncoder().encode(content).length > 4096) {
+            setSendError("Message must contain no more than 4096 bytes.");
+            return;
+        }
+        const patch = (version: MessageEditVersion) => {
+            const revised = applyMessageRevision(message, message.id, version.content, version.editedAt);
+            queryClient.setQueryData<HistoryData>(historyKey, (old) => old ? patchHistory(old, [revised]) : old);
+            void queryClient.invalidateQueries({ queryKey: ["conversationSummaries", userId] });
+            return revised;
+        };
+        sendingRef.current = true;
+        setSending(true);
+        setSendError("");
+        try {
+            patch(await reviseChatMessage(message.id, content, message.editedAt));
+            setEdit(null);
+        } catch (error) {
+            if (error instanceof ApiError && error.status === 409 && isEditVersion(error.data)) {
+                const latest = patch(error.data);
+                setEdit((current) => current?.message.id === message.id ? { ...current, message: latest } : current);
+                setSendError("This message changed on another device. Review the latest text and save again.");
+            } else if (error instanceof ApiError && error.status === 404) {
+                setEdit(null);
+                setSendError("This message is no longer available.");
+            } else {
+                setSendError(error instanceof Error ? error.message : "Could not save the edit. Try again.");
+            }
+        } finally {
+            sendingRef.current = false;
+            setSending(false);
+        }
+    };
+
     const handleSend = async () => {
+        if (editing) return saveEdit();
         const target = activeChatKey;
         const draft = input;
         if (await sendText(draft) && activeChatKeyRef.current === target) {
@@ -370,6 +520,22 @@ export function useChatLogic({
     return {
         input,
         setInput,
+        editing: editing?.message,
+        editDeleted,
+        editHasChanges,
+        cancelEdit,
+        startEdit,
+        editLatest: () => {
+            if (!actionsEnabled) return false;
+            const message = [...allMessages].reverse().find(canEditMessage);
+            if (!message) return false;
+            startEdit(message);
+            return true;
+        },
+        replyTarget,
+        replyRemoved,
+        setReply,
+        findQuotedMessage,
         allMessages,
         deleteError,
         removeMessage,
@@ -389,7 +555,21 @@ export function useChatLogic({
 
 function mergeMessages(current: Message[], incoming: Message[]): Message[] {
     const byId = new Map(current.map((message) => [message.id, message]));
-    for (const message of incoming) byId.set(message.id, { ...byId.get(message.id), ...message });
+    for (const message of incoming) {
+        const existing = byId.get(message.id);
+        const merged = { ...existing, ...message };
+        const deletedAt = existing?.deletedAt ?? message.deletedAt;
+        if (deletedAt) {
+            byId.set(message.id, deleteMessageContent(merged, deletedAt));
+            continue;
+        }
+        merged.removalRequested = existing?.removalRequested || message.removalRequested;
+        if (existing && compareEditTimes(existing.editedAt, message.editedAt) > 0) {
+            merged.content = existing.content;
+            merged.editedAt = existing.editedAt;
+        }
+        byId.set(message.id, merged);
+    }
     return [...byId.values()].sort((a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime());
 }
 
@@ -422,10 +602,17 @@ function patchHistory(data: HistoryData, incoming: Message[]): HistoryData {
 
             pending.delete(existing.id);
             const status = patch.status ?? existing.status;
-            if (status === existing.status) return existing;
+            if (existing.deletedAt) return existing;
+            if (patch.deletedAt) {
+                pageChanged = true;
+                return deleteMessageContent(existing, patch.deletedAt);
+            }
+            const edited = patch.editedAt ? applyMessageRevision(existing, patch.id, patch.content, patch.editedAt) : existing;
+            const removalRequested = existing.removalRequested || patch.removalRequested;
+            if (status === existing.status && edited === existing && removalRequested === existing.removalRequested) return existing;
 
             pageChanged = true;
-            return { ...existing, status };
+            return { ...edited, status, removalRequested };
         });
 
         if (!pageChanged) return page;
@@ -459,4 +646,20 @@ function removeMessagesFromHistory(data: HistoryData, removedIds: Set<string>): 
     });
 
     return changed ? { ...data, pages } : data;
+}
+
+
+function isEditVersion(value: unknown): value is MessageEditVersion {
+    if (!value || typeof value !== "object") return false;
+    const version = value as Partial<MessageEditVersion>;
+    return typeof version.content === "string" &&
+        (version.editedAt === null || typeof version.editedAt === "string" && Number.isFinite(Date.parse(version.editedAt)));
+}
+
+function canEditMessage(message: Message): boolean {
+    if (!message.isMine || message.isOptimistic || message.deletedAt) return false;
+    if (message.fileUrl) {
+        return !message.mimeType?.startsWith("audio/") && !message.fileName?.toLowerCase().endsWith(".m4a");
+    }
+    return !!message.content.trim() && !message.content.startsWith("onechat-poll-v1\n");
 }

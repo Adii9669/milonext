@@ -7,6 +7,10 @@ export interface Message {
     createdAt: string;
     isMine?: boolean;
     isOptimistic?: boolean;
+    replyToId?: string;
+    editedAt?: string;
+    deletedAt?: string;
+    removalRequested?: boolean;
     sender?: {
         id: string;
         name: string;

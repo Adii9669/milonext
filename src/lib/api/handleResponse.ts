@@ -1,6 +1,12 @@
 import { refreshToken }
     from "./refreshToken";
 
+export class ApiError extends Error {
+    constructor(message: string, readonly status: number, readonly data: unknown) {
+        super(message);
+    }
+}
+
 export async function handleResponse(
     response: Response,
     retry: () => Promise<Response>,
@@ -72,7 +78,7 @@ export async function handleResponse(
             }
         }
 
-        throw new Error(
+        throw new ApiError(
 
             typeof data === "string"
 
@@ -82,7 +88,9 @@ export async function handleResponse(
 
                 data?.error ||
 
-                "Request failed"
+                "Request failed",
+            response.status,
+            data
         );
     }
 

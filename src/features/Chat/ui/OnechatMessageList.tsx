@@ -23,6 +23,9 @@ import { OnechatPlanCard } from "./OnechatPlanCard";
 import { parseJamMessage } from "@/src/features/Jam/utils/jamMessage";
 import { OnechatJamCard } from "@/src/features/Jam/ui/OnechatJamCard";
 import { VoiceMessagePlayer } from "./VoiceMessagePlayer";
+import { MessageActionMenu } from "./MessageActionMenu";
+import { replyPreview } from "@/src/features/Chat/utils/replyPreview";
+import { isMessageActionsEnabled } from "@/src/features/Chat/utils/featureFlag";
 import {
   GoogleMapsPreviewCard,
   parseGoogleMapsLink,
@@ -55,6 +58,10 @@ interface OnechatMessageListProps {
   seenCount?: number;
   currentUserId?: string;
   onDeleteMessage?: (message: Message, scope: "me" | "everyone") => void;
+  onReply?: (message: Message) => void;
+  onEdit?: (message: Message) => void;
+  findQuotedMessage?: (id: string) => Promise<boolean>;
+  deletedMessageIds?: string[];
   onPlanChanged?: (plan: Plan) => void;
   onPlanDeleted?: (planId: string) => void;
   refreshToken?: number;
@@ -73,10 +80,39 @@ export function OnechatMessageList({
   seenCount = 0,
   currentUserId,
   onDeleteMessage,
+  onReply,
+  onEdit,
+  findQuotedMessage,
+  deletedMessageIds,
   onPlanChanged,
   onPlanDeleted,
   refreshToken = 0,
 }: OnechatMessageListProps) {
+  const actionsEnabled = isMessageActionsEnabled();
+  const messageById = useMemo(() => new Map(messages.map((message) => [message.id, message])), [messages]);
+  const [jumpTarget, setJumpTarget] = useState<string>();
+  const [returnTarget, setReturnTarget] = useState<string>();
+  const [unavailable, setUnavailable] = useState<string>();
+  const [locating, setLocating] = useState(false);
+
+  useEffect(() => {
+    if (!jumpTarget || !messageById.has(jumpTarget)) return;
+    document.getElementById(`message-${jumpTarget}`)?.scrollIntoView({ block: "center" });
+    const timer = window.setTimeout(() => setJumpTarget(undefined), 1500);
+    return () => window.clearTimeout(timer);
+  }, [jumpTarget, messageById]);
+
+  async function jumpToOriginal(id: string, replyId: string) {
+    if (locating) return;
+    setLocating(true);
+    const found = messageById.has(id) || await findQuotedMessage?.(id);
+    setLocating(false);
+    if (found) {
+      setReturnTarget(replyId);
+      setJumpTarget(id);
+    } else setUnavailable(id);
+  }
+
   // Merge messages and plans chronologically
   const timelineItems = useMemo<ChatTimelineItem[]>(() => {
     const items: ChatTimelineItem[] = [];
@@ -192,6 +228,34 @@ export function OnechatMessageList({
                   </div>
                 )}
 
+                {actionsEnabled && item.message && (
+                  <div
+                    id={`message-${item.message.id}`}
+                    className={jumpTarget === item.message.id ? "my-1 border-t-2 border-[#A78BFA]" : "h-0"}
+                  />
+                )}
+                {actionsEnabled && item.message?.replyToId && (() => {
+                  const reply = item.message;
+                  const parentId = reply.replyToId!;
+                  const original = messageById.get(parentId);
+                  const deleted = !!original?.deletedAt;
+                  const canOpen = !deleted && !deletedMessageIds?.includes(parentId) && unavailable !== parentId;
+                  return (
+                    <div className={`mb-1 flex ${reply.isMine ? "justify-end" : "justify-start"}`}>
+                      <button
+                        type="button"
+                        disabled={!canOpen || locating}
+                        onClick={() => { void jumpToOriginal(parentId, reply.id); }}
+                        className="min-w-0 max-w-[75%] rounded-lg border-l-2 border-[#A78BFA] bg-[#1c1c20] px-3 py-2 text-left text-xs"
+                      >
+                        {original && <span className="block truncate font-semibold text-[#A78BFA]">{original.isMine ? "You" : original.sender?.name || "Message"}</span>}
+                        <span className="line-clamp-2 text-[#d4d4d8]">
+                          {deleted ? "Original message deleted" : original ? replyPreview(original) : canOpen ? "Earlier message" : "Message unavailable"}
+                        </span>
+                      </button>
+                    </div>
+                  );
+                })()}
                 {/* Render Dedicated Plan Card in Timeline */}
                 {item.type === "plan" && item.plan ? (
                   <div className="w-full my-1">
@@ -207,7 +271,11 @@ export function OnechatMessageList({
                     </div>
                   </div>
                 ) : item.type === "message" && item.message ? (
-                  parseJamMessage(item.message.content) ? (
+                  item.message.deletedAt ? (
+                    <p className={`my-1 text-sm italic text-[#a1a1aa] ${item.message.isMine ? "text-right" : "text-left"}`}>
+                      {item.message.isMine ? "You deleted this message" : "This message was deleted"}
+                    </p>
+                  ) : parseJamMessage(item.message.content) ? (
                     <div
                       className={`w-full my-2 flex flex-col ${
                         item.message.isMine ? "items-end" : "items-start"
@@ -474,6 +542,20 @@ export function OnechatMessageList({
                   </div>
                   )
                 ) : null}
+                {actionsEnabled && item.message?.isMine && item.message.removalRequested && !item.message.deletedAt && (
+                  <p className="text-right text-xs text-[#a1a1aa]">The group owner asked you to remove this message.</p>
+                )}
+                {actionsEnabled && item.message?.editedAt && (
+                  <time
+                    dateTime={item.message.editedAt}
+                    className={`block px-1 text-[11px] text-[#a1a1aa] ${item.message.isMine ? "text-right" : "text-left"}`}
+                  >
+                    Edited {new Date(item.message.editedAt).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })}
+                  </time>
+                )}
+                {actionsEnabled && currentUserId && item.message && !item.message.isOptimistic && onDeleteMessage && (
+                  <MessageActionMenu key={item.message.deletedAt ?? item.message.id} message={item.message} currentUserId={currentUserId} onDelete={onDeleteMessage} onReply={onReply} onEdit={onEdit} />
+                )}
               </React.Fragment>
             );
           })}
@@ -492,6 +574,14 @@ export function OnechatMessageList({
             </div>
           )}
         </>
+      )}
+
+      {returnTarget && messageById.has(returnTarget) && (
+        <button
+          type="button"
+          className="sticky bottom-2 self-center rounded-full border border-[#3c3059] bg-[#1e1a2b] px-3 py-2 text-xs text-[#eee5ff]"
+          onClick={() => { setJumpTarget(returnTarget); setReturnTarget(undefined); }}
+        >Back to reply</button>
       )}
 
       {/* Auto-scroll Anchor */}

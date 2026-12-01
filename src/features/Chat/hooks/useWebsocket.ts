@@ -1,12 +1,14 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { useQueryClient } from "@tanstack/react-query";
-import { Message } from "@/src/features/Chat/types/messages";
+import { useQueryClient, type InfiniteData } from "@tanstack/react-query";
+import { Message, PaginatedMessages } from "@/src/features/Chat/types/messages";
 import { User } from "@/src/types/user";
 import { sendChatMessage, type SendMessagePayload } from "@/src/features/Chat/api/messageApi";
 import { refreshToken } from "@/src/lib/api/refreshToken";
 import { env } from "@/src/lib/env";
+import { applyMessageRevision, deleteMessageContent } from "@/src/features/Chat/utils/messageRevision";
+import { isMessageActionsEnabled } from "@/src/features/Chat/utils/featureFlag";
 
 /* =========================
    Types
@@ -158,6 +160,7 @@ export function useWebsocket(user: User | null, onChannelCreated?: (channel: WSC
       ws.onopen = () => {
         opened = true;
         setConnected(true);
+        if (isMessageActionsEnabled()) void queryClient.invalidateQueries({ queryKey: ["chat-history", userId] });
         reconnectDelay = 1_000;
 
         while (
@@ -186,10 +189,35 @@ export function useWebsocket(user: User | null, onChannelCreated?: (channel: WSC
             return;
           }
 
+          function patchMessages(update: (message: Message) => Message) {
+            setMessages((previous) => previous.map(update));
+            queryClient.setQueriesData<InfiniteData<PaginatedMessages>>(
+              { queryKey: ["chat-history", userId] },
+              (current) => current && {
+                ...current,
+                pages: current.pages.map((page) => ({ ...page, messages: page.messages.map(update) })),
+              },
+            );
+          }
+
           if (raw.event === "message.deleted" && raw.data?.messageId) {
             const deletedId = String(raw.data.messageId);
-            setDeletedMessageIds((previous) => previous.includes(deletedId) ? previous : [...previous, deletedId]);
-            setMessages((previous) => previous.filter((message) => message.id !== deletedId));
+            if (raw.data.hiddenFor && raw.data.hiddenFor !== userId) return;
+            const deletedAt = isMessageActionsEnabled() && typeof raw.data.deletedAt === "string" ? raw.data.deletedAt : null;
+            if (deletedAt) {
+              patchMessages((message) => message.id === deletedId ? deleteMessageContent(message, deletedAt) : message);
+            } else {
+              setDeletedMessageIds((previous) => previous.includes(deletedId) ? previous : [...previous, deletedId]);
+              setMessages((previous) => previous.filter((message) => message.id !== deletedId));
+            }
+            if (isMessageActionsEnabled()) {
+              const { channelId, senderId, receiverId } = raw.data;
+              const chatId = channelId ?? (senderId === userId ? receiverId : senderId);
+              if (typeof chatId === "string") {
+                void queryClient.invalidateQueries({ queryKey: ["chat-history", userId, channelId ? "channel" : "dm", chatId] });
+              }
+            }
+            void queryClient.invalidateQueries({ queryKey: ["conversationSummaries", userId] });
             return;
           }
 
@@ -233,6 +261,20 @@ export function useWebsocket(user: User | null, onChannelCreated?: (channel: WSC
           /* =========================
              MESSAGE EVENT
           ========================== */
+          if (isMessageActionsEnabled() && raw.event === "message.edited" && raw.data) {
+            const { id, content, editedAt } = raw.data;
+            if (typeof id !== "string" || typeof content !== "string" || typeof editedAt !== "string") return;
+            const timestamp = Date.parse(editedAt);
+            if (!Number.isFinite(timestamp)) return;
+            patchMessages((message) => applyMessageRevision(message, id, content, editedAt));
+            void queryClient.invalidateQueries({ queryKey: ["conversationSummaries", userId] });
+            return;
+          }
+          if (isMessageActionsEnabled() && raw.event === "message.removal_requested" && raw.data?.senderId === userId) {
+            patchMessages((message) => message.id === raw.data.messageId && !message.deletedAt
+              ? { ...message, removalRequested: true } : message);
+            return;
+          }
           if (raw.event === "message" && raw.data) {
             const m = raw.data;
 
@@ -252,6 +294,8 @@ export function useWebsocket(user: User | null, onChannelCreated?: (channel: WSC
               fileName: m.fileName ?? undefined,
               fileSize: m.fileSize ?? undefined,
               mimeType: m.mimeType ?? undefined,
+              replyToId: m.replyToId ?? undefined,
+              editedAt: m.editedAt ?? undefined,
             };
 
             setMessages((prev) =>

@@ -801,12 +801,6 @@
 }
 
 /* ── Fixed Message Composer ──────────────────────────────────────── */
-.oc-composer-container {
-  padding: 12px 20px 14px;
-  background: var(--oc-bg-chat-header, #232327);
-  border-top: 1px solid var(--oc-border);
-}
-
 .oc-composer-box {
   display: flex;
   align-items: center;

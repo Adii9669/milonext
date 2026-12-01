@@ -13,6 +13,8 @@ import { useConnectPage } from "@/src/features/Connect/hooks/useConnectPage";
 import { ConnectLoading } from "./Loading";
 import { SidebarIconRail } from "./SidebarIconRail";
 import { ConversationList } from "./ConversationList";
+import type { Message } from "@/src/features/Chat/types/messages";
+import { isMessageActionsEnabled } from "@/src/features/Chat/utils/featureFlag";
 import { OnechatChatContainer } from "@/src/features/Chat/ui/OnechatChatContainer";
 import { OnechatDetailsPanel, type RightPanelTab } from "@/src/features/Chat/ui/OnechatDetailsPanel";
 import EmptyState from "./EmptyState";
@@ -38,8 +40,14 @@ export function ConnectLayout() {
     { tab: RightPanelTab; nonce: number } | undefined
   >(undefined);
   const [mobileChatOpen, setMobileChatOpen] = useState(false);
+  const beforeLeaveChatRef = useRef<(() => boolean) | null>(null);
   const [currentPlans, setCurrentPlans] = useState<Plan[]>([]);
   const [activeWorkspaceNav, setActiveWorkspaceNav] = useState<NavTab>("chats");
+
+  const [timeline, setTimeline] = useState<{ key: string; messages: Message[] }>({ key: "", messages: [] });
+  const storeTimeline = useCallback((key: string, messages: Message[]) => {
+    setTimeline((current) => current.key === key && current.messages === messages ? current : { key, messages });
+  }, []);
 
   const queryClient = useQueryClient();
   const groupInvitesEnabled = isGroupInvitesEnabled();
@@ -164,7 +172,7 @@ export function ConnectLayout() {
     let subscription: { remove: () => void } | null = null;
     App.addListener("backButton", () => {
       if (mobileChatOpen) {
-        setMobileChatOpen(false);
+        if (beforeLeaveChatRef.current?.() !== false) setMobileChatOpen(false);
         return;
       }
       if (rightPanelOpen) {
@@ -192,6 +200,10 @@ export function ConnectLayout() {
     return <ConnectLoading text="Unauthorized" />;
   }
 
+  const conversationKey = selection.selectedChannel
+    ? `channel:${selection.selectedChannel.id}`
+    : selection.selectedFriend ? `dm:${selection.selectedFriend.id}` : "";
+  const messageActionsEnabled = isMessageActionsEnabled();
   const hasActiveConversation = Boolean(
     selection.selectedChannel || selection.selectedFriend
   );
@@ -199,6 +211,7 @@ export function ConnectLayout() {
   const handleSelectChannel = (channel: Parameters<
     typeof selection.handleSelectChannel
   >[0]) => {
+    if (selection.selectedChannel?.id !== channel.id && beforeLeaveChatRef.current?.() === false) return;
     selection.handleSelectChannel(channel);
     setActiveWorkspaceNav("chats");
     setMobileChatOpen(true);
@@ -208,6 +221,7 @@ export function ConnectLayout() {
   const handleSelectFriend = (friend: Parameters<
     typeof selection.handleSelectFriend
   >[0]) => {
+    if (selection.selectedFriend?.id !== friend.id && beforeLeaveChatRef.current?.() === false) return;
     selection.handleSelectFriend(friend);
     setActiveWorkspaceNav("chats");
     setMobileChatOpen(true);
@@ -215,6 +229,7 @@ export function ConnectLayout() {
   };
 
   const handleNavigate = (tab: NavTab) => {
+    if (tab !== activeWorkspaceNav && beforeLeaveChatRef.current?.() === false) return;
     setActiveWorkspaceNav(tab);
     // On mobile the chat/calendar pane replaces the list for these tabs.
     setMobileChatOpen(tab === "plans");
@@ -468,7 +483,10 @@ export function ConnectLayout() {
             getTypingUsers={realtime.getTypingUsers}
             startTyping={realtime.startTyping}
             stopTyping={realtime.stopTyping}
-            onBack={() => setMobileChatOpen(false)}
+            onBack={() => {
+              if (beforeLeaveChatRef.current?.() !== false) setMobileChatOpen(false);
+            }}
+            beforeLeaveChatRef={beforeLeaveChatRef}
             channelMembers={queries.channelMembers}
             sidebarCollapsed={sidebarCollapsed}
             onToggleSidebar={() => setSidebarCollapsed((prev) => !prev)}
@@ -479,6 +497,7 @@ export function ConnectLayout() {
               setRightPanelOpen(true);
             }}
             onPlansUpdated={handlePlansUpdated}
+            onTimelineMessages={messageActionsEnabled ? storeTimeline : undefined}
           />
         )}
       </div>
@@ -490,7 +509,7 @@ export function ConnectLayout() {
           friend={selection.selectedFriend}
           members={queries.channelMembers}
           plans={currentPlans}
-          messages={realtime.messages}
+          messages={messageActionsEnabled ? (timeline.key === conversationKey ? timeline.messages : []) : realtime.messages}
           currentUserID={user.id}
           isOpen={rightPanelOpen}
           onClose={() => setRightPanelOpen(false)}
